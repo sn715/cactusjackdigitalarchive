@@ -1,0 +1,6 @@
+node_modules
+dist
+.env
+.DS_Store
+artifact/build
+.claude/settings.local.json
