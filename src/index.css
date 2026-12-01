@@ -258,6 +258,379 @@
   transform: translateX(14px);
 }
 
+/* Opens the case-study editor; mirrors the toggle in the opposite corner. */
+.archive-add {
+  position: absolute;
+  bottom: var(--chrome-top);
+  right: clamp(24px, 2.6vw, 46px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgba(245, 242, 234, 0.5);
+  font: inherit;
+  font-size: clamp(12px, 0.85vw, 15px);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color 180ms ease;
+}
+
+.archive-add:hover,
+.archive-add:focus-visible {
+  color: #f5f2ea;
+  outline: none;
+}
+
+.archive-add:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* ---------------------------------------------------------- editor panel */
+
+.archive-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: rgba(3, 3, 3, 0.86);
+  backdrop-filter: blur(6px);
+  color: #f5f2ea;
+  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
+  animation: scene-fade-in 240ms ease-out both;
+}
+
+.archive-editor__panel {
+  width: min(880px, calc(100% - 32px));
+  margin: clamp(16px, 5vh, 64px) auto;
+  padding: clamp(20px, 3vw, 40px);
+  border: 1px solid rgba(245, 242, 234, 0.16);
+  background: #0a0908;
+}
+
+.archive-editor__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.archive-editor h2 {
+  margin: 0;
+  font-size: clamp(24px, 2vw, 32px);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.archive-editor h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.archive-editor button {
+  padding: 8px 14px;
+  border: 1px solid rgba(245, 242, 234, 0.28);
+  background: transparent;
+  color: #f5f2ea;
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease;
+}
+
+.archive-editor button:hover:not(:disabled),
+.archive-editor button:focus-visible {
+  border-color: #f5f2ea;
+  outline: none;
+}
+
+.archive-editor button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.archive-editor .archive-editor__primary {
+  border-color: #f5f2ea;
+  background: #f5f2ea;
+  color: #0a0908;
+}
+
+.archive-editor .archive-editor__primary:hover:not(:disabled) {
+  background: #d9d5cb;
+}
+
+.archive-editor .archive-editor__danger {
+  border-color: #e0716a;
+  color: #f0a29d;
+}
+
+.archive-editor label,
+.archive-editor__field > span {
+  display: grid;
+  gap: 6px;
+  color: rgba(245, 242, 234, 0.62);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.archive-editor input,
+.archive-editor select,
+.archive-editor textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(245, 242, 234, 0.2);
+  border-radius: 0;
+  background: #141210;
+  color: #f5f2ea;
+  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.archive-editor textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.archive-editor input:focus,
+.archive-editor select:focus,
+.archive-editor textarea:focus {
+  border-color: #8fc2e8;
+  outline: none;
+}
+
+.archive-editor fieldset {
+  display: grid;
+  gap: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.archive-editor__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+
+.archive-editor__wide {
+  grid-column: 1 / -1;
+}
+
+.archive-editor__field {
+  display: grid;
+  gap: 8px;
+}
+
+.archive-editor__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.archive-editor__images figure {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  margin: 0;
+  border: 1px solid rgba(245, 242, 234, 0.16);
+  background: #000;
+}
+
+.archive-editor__images img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.archive-editor .archive-editor__images figure button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-color: transparent;
+  background: rgba(0, 0, 0, 0.72);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.archive-editor__pick {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  border: 1px dashed rgba(245, 242, 234, 0.32);
+  cursor: pointer;
+}
+
+.archive-editor__pick:hover,
+.archive-editor__pick:focus-within {
+  border-color: #f5f2ea;
+  color: #f5f2ea;
+}
+
+.archive-editor__pick input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.archive-editor__step {
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid rgba(245, 242, 234, 0.12);
+}
+
+.archive-editor__step > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.archive-editor__step > header div {
+  display: flex;
+  gap: 6px;
+}
+
+.archive-editor .archive-editor__add-step {
+  justify-self: start;
+  border-style: dashed;
+}
+
+.archive-editor__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(245, 242, 234, 0.12);
+}
+
+.archive-editor__hint {
+  margin: 0;
+  text-transform: none;
+  color: rgba(245, 242, 234, 0.5);
+  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.archive-editor__hint code {
+  color: rgba(245, 242, 234, 0.8);
+  font-size: 12px;
+}
+
+.archive-editor__error,
+.archive-editor__status {
+  margin: 0 0 18px;
+  text-transform: none;
+  padding: 10px 12px;
+  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+}
+
+.archive-editor__error {
+  border: 1px solid rgba(224, 113, 106, 0.6);
+  color: #f0a29d;
+}
+
+.archive-editor__status {
+  border: 1px solid rgba(143, 194, 232, 0.5);
+  color: #bcdcf2;
+}
+
+.archive-editor__unlock {
+  display: grid;
+  gap: 14px;
+  max-width: 360px;
+}
+
+.archive-editor__unlock p {
+  margin: 0;
+  text-transform: none;
+  color: rgba(245, 242, 234, 0.7);
+  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+}
+
+.archive-editor__unlock button {
+  justify-self: start;
+}
+
+.archive-editor__list {
+  display: grid;
+  gap: 18px;
+}
+
+.archive-editor__list > button {
+  justify-self: start;
+}
+
+.archive-editor__list ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.archive-editor__list li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px;
+  border: 1px solid rgba(245, 242, 234, 0.12);
+}
+
+.archive-editor__list li img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+}
+
+.archive-editor__list li span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  color: rgba(245, 242, 234, 0.6);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.archive-editor__list li strong {
+  color: #f5f2ea;
+  font-size: 16px;
+  font-weight: 400;
+}
+
+@media (max-width: 640px) {
+  .archive-editor__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .archive-editor__list li {
+    flex-wrap: wrap;
+  }
+}
+
 .archive-title > span {
   font-size: clamp(25px, 1.8vw, 32px);
   line-height: 1;
@@ -1147,6 +1520,12 @@
   .archive-toggle {
     bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
     left: max(14px, env(safe-area-inset-left));
+    font-size: 10px;
+  }
+
+  .archive-add {
+    bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
+    right: max(14px, env(safe-area-inset-right));
     font-size: 10px;
   }
 

@@ -4,3 +4,5 @@ dist
 .DS_Store
 artifact/build
 .claude/settings.local.json
+.vercel
+.env*

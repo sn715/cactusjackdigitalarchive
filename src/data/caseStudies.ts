@@ -41,6 +41,11 @@ export type CaseStudy = {
   sources?: Record<string, Link>;
   /** Order of the closing Sources list. */
   sourceList?: string[];
+  /** Added through the site's editor (stored in Vercel Blob, not this file).
+   *  These get their own tile, centred at `tilePosition` on the canvas. */
+  remote?: boolean;
+  tilePosition?: { x: number; y: number };
+  updatedAt?: string;
 };
 
 // Each case study's images live in public/assets/case-studies/<id>/, named
@@ -819,6 +824,20 @@ export const caseStudies: CaseStudy[] = [
 export const caseStudyByTile = new Map(
   caseStudies.map((study) => [study.tileId, study]),
 );
+
+// Case studies added through the site's editor. They load at runtime and are
+// merged into caseStudyByTile so the archive treats them like built-in ones.
+let remoteStudies: CaseStudy[] = [];
+
+export const getRemoteStudies = () => remoteStudies;
+
+export function setRemoteStudies(studies: CaseStudy[]) {
+  remoteStudies.forEach((study) => caseStudyByTile.delete(study.tileId));
+  remoteStudies = studies
+    .filter((study) => !caseStudies.some((own) => own.tileId === study.tileId))
+    .map((study) => ({ ...study, remote: true }));
+  remoteStudies.forEach((study) => caseStudyByTile.set(study.tileId, study));
+}
 
 export const isExplorable = (study: CaseStudy | undefined) =>
   Boolean(study?.steps?.length);

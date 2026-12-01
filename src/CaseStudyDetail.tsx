@@ -32,6 +32,18 @@ function italics(text: string, keyPrefix: string): ReactNode[] {
     );
 }
 
+/** Only web links are rendered as links (never javascript: and the like),
+ *  since case studies can now come from the site's editor. */
+function safeHref(url: string | undefined) {
+  if (!url) return undefined;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:" ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** [Text](url) becomes a link that shows only its text. */
 function rich(text: string): ReactNode {
   const parts = text.split(/\[([^\]]+)\]\(([^)\s]+)\)/);
@@ -39,15 +51,15 @@ function rich(text: string): ReactNode {
   for (let index = 0; index < parts.length; index += 3) {
     nodes.push(...italics(parts[index], String(index)));
     if (index + 2 < parts.length) {
+      const href = safeHref(parts[index + 2]);
       nodes.push(
-        <a
-          key={`link-${index}`}
-          href={parts[index + 2]}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {parts[index + 1]}
-        </a>,
+        href ? (
+          <a key={`link-${index}`} href={href} target="_blank" rel="noreferrer">
+            {parts[index + 1]}
+          </a>
+        ) : (
+          parts[index + 1]
+        ),
       );
     }
   }
@@ -55,8 +67,9 @@ function rich(text: string): ReactNode {
 }
 
 function LinkText({ link }: { link: Link }) {
-  return link.url ? (
-    <a href={link.url} target="_blank" rel="noreferrer">
+  const href = safeHref(link.url);
+  return href ? (
+    <a href={href} target="_blank" rel="noreferrer">
       {link.label}
     </a>
   ) : (

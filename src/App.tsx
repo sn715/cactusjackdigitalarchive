@@ -9,11 +9,20 @@ import {
 } from "react";
 import CaseStudyDetail from "./CaseStudyDetail";
 import { cipherCharacters } from "./ScrambleText";
+import CaseStudyEditor from "./CaseStudyEditor";
 import {
   caseStudyByTile,
+  getRemoteStudies,
   isExplorable,
+  setRemoteStudies,
   type CaseStudy,
 } from "./data/caseStudies";
+import {
+  archiveArtists,
+  archiveCategories,
+  archiveYears,
+} from "./data/archiveIndex";
+import { fetchRemoteStudies } from "./lib/editorApi";
 
 type ArchiveTile = {
   id: string;
@@ -78,18 +87,6 @@ const tileLayouts = [
 ] satisfies Omit<ArchiveTile, "year" | "discipline" | "artist">[];
 
 const decodedLabel = "PLACEHOLDER TEXT";
-// Fix: the index ran to 2027; it now ends at the current year (2026).
-const archiveYears = Array.from({ length: 10 }, (_, index) => 2017 + index);
-const archiveCategories = [
-  "MUSIC",
-  "FASHION",
-  "LIVE",
-  "VISUALS",
-  "COLLABORATIONS",
-  "EDITORIAL",
-  "LECTURES",
-];
-const archiveArtists = ["TRAVIS SCOTT", "DON TOLIVER", "JACKBOYS"];
 
 // Fix: case-study tiles are the largest in the archive. Each takes its cover's
 // shape at a fixed area (about 1.8× the biggest placeholder), grows from its
@@ -116,8 +113,7 @@ function studyTileGeometry(
   tile: (typeof tileLayouts)[number],
   aspect: number,
 ) {
-  const width = Math.round(Math.sqrt(STUDY_TILE_AREA * aspect));
-  const height = Math.round(STUDY_TILE_AREA / width);
+  const { width, height } = studyTileSize(aspect);
   const centre = studyTileCentres[tile.id] ?? {
     x: tile.x + tile.width / 2,
     y: tile.y + tile.height / 2,
@@ -131,23 +127,122 @@ function studyTileGeometry(
   };
 }
 
+/** Width and height of a case-study tile whose cover has this aspect. */
+function studyTileSize(aspect: number) {
+  const width = Math.round(Math.sqrt(STUDY_TILE_AREA * aspect));
+  return { width, height: Math.round(STUDY_TILE_AREA / width) };
+}
+
 // Case-study tiles take their real year, discipline and artist; the rest keep
-// the placeholder spread from the Figma source.
-const tiles: ArchiveTile[] = tileLayouts.map((tile, index) => {
-  const study = caseStudyByTile.get(tile.id);
-  return {
-    ...tile,
-    ...(study &&
-      studyTileGeometry(tile, study.coverAspect ?? tile.width / tile.height)),
-    year: study?.years[0] ?? archiveYears[index % archiveYears.length],
-    discipline:
-      study?.discipline ??
-      archiveCategories[
-        (index * 3 + Math.floor(index / 4)) % archiveCategories.length
-      ],
-    artist: study?.artist ?? archiveArtists[index % archiveArtists.length],
-  };
-});
+// the placeholder spread from the Figma source. Case studies added through
+// the editor get extra tiles at their saved positions. Rebuilt whenever
+// those load or change (see applyRemoteStudies in App).
+function buildTiles(): ArchiveTile[] {
+  const designed = tileLayouts.map((tile, index) => {
+    const study = caseStudyByTile.get(tile.id);
+    return {
+      ...tile,
+      ...(study &&
+        studyTileGeometry(tile, study.coverAspect ?? tile.width / tile.height)),
+      year: study?.years[0] ?? archiveYears[index % archiveYears.length],
+      discipline:
+        study?.discipline ??
+        archiveCategories[
+          (index * 3 + Math.floor(index / 4)) % archiveCategories.length
+        ],
+      artist: study?.artist ?? archiveArtists[index % archiveArtists.length],
+    };
+  });
+
+  const all: ArchiveTile[] = [...designed];
+  getRemoteStudies().forEach((study) => {
+    const aspect = study.coverAspect ?? 1;
+    const { width, height } = studyTileSize(aspect);
+    // The editor saves a position; older or hand-made entries get a free spot.
+    const centre = study.tilePosition ?? findOpenTileCentre(aspect, all);
+    all.push({
+      id: study.tileId,
+      x: Math.round(centre.x - width / 2),
+      y: Math.round(centre.y - height / 2),
+      width,
+      height,
+      depth: STUDY_TILE_DEPTH,
+      year: study.years[0],
+      discipline: study.discipline,
+      artist: study.artist,
+    });
+  });
+
+  return all;
+}
+
+// Areas new tiles keep clear of: the title, logo, index and orbit button.
+const chromeKeepOut = [
+  { left: 620, top: -60, right: 980, bottom: 110 },
+  { left: 1380, top: -60, right: 1700, bottom: 300 },
+  { left: -100, top: 370, right: 330, bottom: 630 },
+  { left: 690, top: 860, right: 910, bottom: 1100 },
+];
+
+/**
+ * Centre for a new case-study tile with this cover aspect: the spot inside
+ * the opening view that clears every case study and the chrome and covers
+ * the fewest placeholders (those step aside anyway). Falls back to spots
+ * beyond the view once the canvas is full.
+ */
+function findOpenTileCentre(aspect: number, pool: ArchiveTile[] = tiles) {
+  const { width, height } = studyTileSize(aspect);
+  const margin = 36;
+  const studyBoxes = pool
+    .filter((tile) => caseStudyByTile.has(tile.id))
+    .map((tile) => ({
+      left: tile.x - margin,
+      top: tile.y - margin,
+      right: tile.x + tile.width + margin,
+      bottom: tile.y + tile.height + margin,
+    }));
+  const blockers = [...studyBoxes, ...chromeKeepOut];
+  const overlap = (
+    a: { left: number; top: number; right: number; bottom: number },
+    b: { left: number; top: number; right: number; bottom: number },
+  ) =>
+    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+
+  for (const reach of [0, 400, 800, 1600]) {
+    let best: { x: number; y: number; score: number } | null = null;
+    for (let y = 60 + height / 2 - reach; y <= 1020 - height / 2 + reach; y += 20) {
+      for (let x = 60 + width / 2 - reach; x <= 1540 - width / 2 + reach; x += 20) {
+        const box = {
+          left: x - width / 2,
+          top: y - height / 2,
+          right: x + width / 2,
+          bottom: y + height / 2,
+        };
+        if (blockers.some((blocker) => overlap(box, blocker) > 0)) continue;
+        const crowding = pool
+          .filter((tile) => !caseStudyByTile.has(tile.id))
+          .reduce(
+            (sum, tile) =>
+              sum +
+              overlap(box, {
+                left: tile.x,
+                top: tile.y,
+                right: tile.x + tile.width,
+                bottom: tile.y + tile.height,
+              }),
+            0,
+          );
+        const score = crowding + Math.hypot(x - 800, y - 540) * 2;
+        if (!best || score < best.score) best = { x, y, score };
+      }
+    }
+    if (best) return { x: Math.round(best.x), y: Math.round(best.y) };
+  }
+  return { x: 800, y: 1400 };
+}
+
+let tiles: ArchiveTile[] = buildTiles();
 
 const tileLabel = (tile: ArchiveTile) => {
   const study = caseStudyByTile.get(tile.id);
@@ -155,6 +250,45 @@ const tileLabel = (tile: ArchiveTile) => {
 };
 
 type TilePositions = Record<string, { x: number; y: number }>;
+
+/**
+ * The resting (unfiltered) view always shows every case study. With the nine
+ * built-in tiles they fit at the widest zoom as designed. Once tiles added
+ * through the editor push them past the screen, every tile moves back by the
+ * same depth (perspective shrinks the whole canvas) and the view centres on
+ * the case studies. Projection as in dragTile: at zoom 0 a tile at depth d
+ * is drawn at fit * 920 / (920 - (d - 100) * fit).
+ */
+function restingView(fit: number) {
+  const studyTiles = tiles.filter((tile) => caseStudyByTile.has(tile.id));
+  const left = Math.min(...studyTiles.map((tile) => tile.x));
+  const right = Math.max(...studyTiles.map((tile) => tile.x + tile.width));
+  const top = Math.min(...studyTiles.map((tile) => tile.y));
+  const bottom = Math.max(...studyTiles.map((tile) => tile.y + tile.height));
+  const scaleAt = (depth: number) =>
+    (fit * 920) / Math.max(120, 920 - (depth - 100) * fit);
+
+  // Fits as designed: centred on the canvas, inside ~92% × 90% of the screen.
+  const designedScale = Math.min(
+    (window.innerWidth * 0.46) / Math.max(800 - left, right - 800),
+    (window.innerHeight * 0.45) / Math.max(514 - top, bottom - 514),
+  );
+  if (designedScale >= scaleAt(STUDY_TILE_DEPTH)) {
+    return { depthOffset: 0, pan: { x: 0, y: 0 } };
+  }
+
+  const neededScale = Math.min(
+    (window.innerWidth * 0.84) / (right - left),
+    (window.innerHeight * 0.8) / (bottom - top),
+  );
+  return {
+    depthOffset: Math.max(
+      -1200,
+      100 + 920 / fit - 920 / neededScale - STUDY_TILE_DEPTH,
+    ),
+    pan: { x: 800 - (left + right) / 2, y: 514 - (top + bottom) / 2 },
+  };
+}
 
 
 // Fix: placeholders step aside so the enlarged case-study tiles don't
@@ -392,12 +526,14 @@ function FixedArchiveChrome({
   onFilter,
   caseStudiesOnly,
   onToggleCaseStudiesOnly,
+  onOpenEditor,
 }: {
   activeFilter: ArchiveFilter | null;
   onBack: () => void;
   onFilter: (filter: ArchiveFilter) => void;
   caseStudiesOnly: boolean;
   onToggleCaseStudiesOnly: () => void;
+  onOpenEditor: () => void;
 }) {
   const filterButton = (
     filter: ArchiveFilter,
@@ -485,6 +621,14 @@ function FixedArchiveChrome({
         <span className="archive-toggle__switch" aria-hidden="true" />
         Case studies only
       </button>
+
+      <button
+        className="archive-add"
+        type="button"
+        onClick={onOpenEditor}
+      >
+        <span aria-hidden="true">+</span> Add case study
+      </button>
     </div>
   );
 }
@@ -502,9 +646,15 @@ export default function App() {
   const [selectedStudy, setSelectedStudy] =
     useState<CaseStudy | null>(null);
   const [caseStudiesOnly, setCaseStudiesOnly] = useState(false);
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [remoteStudies, setRemoteStudyList] = useState<CaseStudy[]>([]);
   // Depth shared by the tiles a filter shows. Large sets sit further back so
   // they fit on screen; perspective shrinks sizes and gaps alike.
   const [filteredDepth, setFilteredDepth] = useState(FILTERED_TILE_DEPTH);
+  // Extra depth for every tile in the resting view (see restingView), and
+  // the pan that centres the case studies when it's in use.
+  const [restDepthOffset, setRestDepthOffset] = useState(0);
+  const restPan = useRef({ x: 0, y: 0 });
 
   const [tilePositions, setTilePositions] =
     useState<TilePositions>(designPositions);
@@ -515,6 +665,45 @@ export default function App() {
   const homePositions = useRef<TilePositions>(designPositions());
   const activeFilterRef = useRef(activeFilter);
   activeFilterRef.current = activeFilter;
+
+  // Case studies added through the editor: register them, rebuild the tile
+  // list and re-run the resting layout so placeholders make room. Any active
+  // filter is cleared, since its arrangement no longer matches the tiles.
+  const applyRemoteStudies = (studies: CaseStudy[]) => {
+    setRemoteStudies(studies);
+    tiles = buildTiles();
+    const positions = designPositions();
+    homePositions.current = positions;
+    if (activeFilterRef.current) {
+      setActiveFilter(null);
+      setFilteredDepth(FILTERED_TILE_DEPTH);
+      resetCamera();
+    }
+    setTilePositions(positions);
+    const view = restingView(camera.current.fit);
+    setRestDepthOffset(view.depthOffset);
+    restPan.current = view.pan;
+    if (!activeFilterRef.current) {
+      camera.current.targetX = view.pan.x;
+      camera.current.targetY = view.pan.y;
+    }
+    setRemoteStudyList(getRemoteStudies());
+    setSelectedStudy((current) =>
+      current?.remote ? (caseStudyByTile.get(current.tileId) ?? null) : current,
+    );
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchRemoteStudies().then((studies) => {
+      if (!cancelled && studies.length) applyRemoteStudies(studies);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Runs once on load; applyRemoteStudies only touches refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const viewportRef = useRef<HTMLElement>(null);
   const dragOrigin = useRef({ x: 0, y: 0, time: 0 });
@@ -675,14 +864,24 @@ export default function App() {
   }, []);
 
   const resetCamera = () => {
-    camera.current.targetX = 0;
-    camera.current.targetY = 0;
+    camera.current.targetX = restPan.current.x;
+    camera.current.targetY = restPan.current.y;
     // Fix: reset also returns to the widest zoom, where all nine show.
     camera.current.targetZoom = 0;
     camera.current.velocityX = 0;
     camera.current.velocityY = 0;
     window.scrollTo(0, 0);
   };
+
+  useEffect(() => {
+    const refit = () => {
+      const view = restingView(camera.current.fit);
+      setRestDepthOffset(view.depthOffset);
+      restPan.current = view.pan;
+    };
+    window.addEventListener("resize", refit);
+    return () => window.removeEventListener("resize", refit);
+  }, []);
 
   const startDragging = (
     event: PointerEvent<HTMLDivElement>,
@@ -811,7 +1010,7 @@ export default function App() {
     const tileDepth =
       tile && activeFilter && tileMatchesFilter(tile, activeFilter)
         ? filteredDepth
-        : (tile?.depth ?? 0);
+        : (tile?.depth ?? 0) + restDepthOffset;
     const worldDepth =
       -100 + camera.current.zoom * 760 + tileDepth;
     const perspectiveScale =
@@ -982,10 +1181,13 @@ export default function App() {
       document.documentElement.scrollHeight -
       window.innerHeight;
 
-    camera.current.targetX =
-      800 - (bounds.left + bounds.right) / 2;
-    camera.current.targetY =
-      514 - (bounds.top + bounds.bottom) / 2;
+    // Clearing a filter returns to the resting view (see restingView).
+    camera.current.targetX = nextFilter
+      ? 800 - (bounds.left + bounds.right) / 2
+      : restPan.current.x;
+    camera.current.targetY = nextFilter
+      ? 514 - (bounds.top + bounds.bottom) / 2
+      : restPan.current.y;
     camera.current.velocityX = 0;
     camera.current.velocityY = 0;
     camera.current.targetZoom = targetZoom;
@@ -1171,13 +1373,13 @@ export default function App() {
                     }
                     style={
                       {
-                        left: tilePositions[tile.id].x,
-                        top: tilePositions[tile.id].y,
+                        left: (tilePositions[tile.id] ?? tile).x,
+                        top: (tilePositions[tile.id] ?? tile).y,
                         width: tile.width,
                         height: tile.height,
                         // Fix: filtered tiles share one depth and parallax,
                         // so their equal spacing reads as equal on screen.
-                        "--depth": `${activeFilter && isRelevant ? filteredDepth : tile.depth}px`,
+                        "--depth": `${activeFilter && isRelevant ? filteredDepth : tile.depth + restDepthOffset}px`,
                         "--parallax":
                           0.45 +
                           (((activeFilter && isRelevant
@@ -1261,7 +1463,17 @@ export default function App() {
           onToggleCaseStudiesOnly={() =>
             setCaseStudiesOnly((current) => !current)
           }
+          onOpenEditor={() => setIsEditorOpen(true)}
         />
+
+        {isEditorOpen && (
+          <CaseStudyEditor
+            studies={remoteStudies}
+            findTileCentre={findOpenTileCentre}
+            onChange={applyRemoteStudies}
+            onClose={() => setIsEditorOpen(false)}
+          />
+        )}
 
         {selectedStudy && (
           <CaseStudyDetail
