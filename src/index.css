@@ -2,10 +2,13 @@
 
 @font-face {
   font-family: "Trade Gothic Next LT Pro Cn";
-  src: url("/fonts/Trade_Gothic_Next_LT_Pro_Cn-Regular.woff2")
-    format("woff2");
+  /* WOFF2 is converted from the uploaded OTF, which stays as a fallback. */
+  src:
+    url("/fonts/trade-gothic-next-lt-pro-cn.woff2") format("woff2"),
+    url("/fonts/Trade%20Gothic%20Next%20LT%20Pro%20Cn.otf") format("opentype");
   font-style: normal;
   font-weight: 400;
+  font-display: swap;
 }
 
 @layer base {
@@ -46,13 +49,17 @@
   }
 }
 
+/* Scroll length: about a screen per year layer (scroll drives the camera
+   through the layers, front to 2017). */
 .archive-scroll {
-  min-height: 460vh;
+  min-height: 1200vh;
   background: #030303;
 }
 
 .archive-viewport {
   --zoom: 0;
+  /* How far the camera has travelled into the layers, in px (set in App). */
+  --cam: 0;
   --fit: 1;
   --pan-x: 0px;
   --pan-y: 0px;
@@ -394,7 +401,7 @@
   border-radius: 0;
   background: #141210;
   color: #f5f2ea;
-  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
   font-size: 14px;
   letter-spacing: 0;
   text-transform: none;
@@ -527,7 +534,7 @@
   margin: 0;
   text-transform: none;
   color: rgba(245, 242, 234, 0.5);
-  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
   font-size: 13px;
   line-height: 1.55;
 }
@@ -542,7 +549,7 @@
   margin: 0 0 18px;
   text-transform: none;
   padding: 10px 12px;
-  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
   font-size: 14px;
 }
 
@@ -566,7 +573,7 @@
   margin: 0;
   text-transform: none;
   color: rgba(245, 242, 234, 0.7);
-  font-family: "Helvetica Neue", Arial, sans-serif;
+  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
   font-size: 14px;
 }
 
@@ -855,7 +862,7 @@
     translate(-50%, -50%)
     translate3d(var(--pan-x), var(--pan-y), 0)
     scale(var(--fit))
-    translateZ(calc(-100px + var(--zoom) * 760px));
+    translateZ(calc(-100px + var(--cam) * 1px));
   transform-style: preserve-3d;
   will-change: transform;
 }
@@ -866,6 +873,33 @@
   border: 1px solid rgba(44, 45, 45, 0.18);
   content: "";
   transform: translateZ(-220px);
+}
+
+/* Depth fade. --rel is how far in front of the camera's focal plane a tile
+   is (in px): layers fade out before they reach the viewer (from 170px to
+   400px nearer, before the next layer arrives); layers behind are
+   translucent and fade into the dark with distance. */
+.archive-tile {
+  --depth-n: 0;
+  --rel: calc(var(--depth-n) + var(--cam) - 100);
+  /* Behind the layer in view, tiles drop to ~60% and fade further with
+     distance (gone ~2800px back). The layer in view (--rel above -150) is
+     fully opaque; a 150px ramp brightens each layer as it arrives. */
+  --layer-opacity: min(
+    clamp(0, calc((400 - var(--rel)) / 230), 1),
+    max(
+      clamp(0, calc((var(--rel) + 150) / 150 + 1), 1),
+      clamp(0, calc(0.6 + (var(--rel) + 150) / 4400), 0.6)
+    )
+  );
+  opacity: var(--layer-opacity);
+}
+
+/* Layers already flown past, or far beyond view, aren't drawn or clickable. */
+.archive-tile--passed,
+.archive-tile--far {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .archive-tile {
@@ -881,9 +915,9 @@
   transform-style: preserve-3d;
   cursor: grab;
   touch-action: none;
+  /* No opacity transition here: the depth fade has to track the camera. */
   transition:
     filter 860ms ease,
-    opacity 860ms ease,
     transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
     left 1100ms cubic-bezier(0.76, 0, 0.24, 1),
     top 1100ms cubic-bezier(0.76, 0, 0.24, 1);
@@ -903,6 +937,8 @@
 
 .archive-tile--relevant {
   z-index: 2;
+  /* The filter grid is framed by depth, so it opts out of the depth fade. */
+  opacity: 1;
   transition:
     filter 860ms ease,
     opacity 860ms ease,
@@ -920,7 +956,7 @@
 .archive-tile--irrelevant {
   z-index: 0;
   filter: grayscale(1) brightness(0.36);
-  opacity: 0.22;
+  opacity: calc(var(--layer-opacity) * 0.22);
   pointer-events: none;
   transition:
     filter 860ms ease,
@@ -940,7 +976,7 @@
 .archive-tile--irrelevant:hover {
   z-index: 0;
   filter: grayscale(1) brightness(0.48);
-  opacity: 0.38;
+  opacity: calc(var(--layer-opacity) * 0.38);
 }
 
 .archive-tile--irrelevant .tile-id {
@@ -1030,8 +1066,10 @@
   filter: saturate(1.05) contrast(1.05) brightness(1);
 }
 
+/* Placeholders now fill the year layers, so they're only lightly muted;
+   distance does the dimming. */
 .archive-tile--placeholder .archive-image {
-  filter: saturate(0.6) contrast(1.02) brightness(0.62);
+  filter: saturate(0.85) contrast(1.03) brightness(0.86);
 }
 
 .image-frame::after {
@@ -1486,7 +1524,7 @@
 
 @media (max-width: 640px) {
   .archive-scroll {
-    min-height: 360vh;
+    min-height: 1000vh;
   }
 
   .archive-chrome {
@@ -1748,6 +1786,28 @@
 .archive-detail__end {
   width: 100%;
   height: 30vh;
+}
+
+/* Stands in for a step that has no picture: a tall, quiet card with the
+   step's number and title, so the gallery keeps its rhythm. */
+.archive-detail__text-step {
+  display: grid;
+  place-content: center;
+  gap: 10px;
+  width: min(84%, 740px);
+  height: clamp(260px, 42vh, 420px);
+  border: 1px solid rgba(245, 242, 234, 0.1);
+  color: rgba(245, 242, 234, 0.32);
+  font-size: clamp(20px, 2vw, 30px);
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.archive-detail__text-step span {
+  color: rgba(245, 242, 234, 0.18);
+  font-size: clamp(48px, 6vw, 96px);
+  line-height: 1;
 }
 
 .archive-detail__copy--inline {

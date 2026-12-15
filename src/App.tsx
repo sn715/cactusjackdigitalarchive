@@ -11,6 +11,7 @@ import CaseStudyDetail from "./CaseStudyDetail";
 import { cipherCharacters } from "./ScrambleText";
 import CaseStudyEditor from "./CaseStudyEditor";
 import {
+  allCaseStudies,
   caseStudyByTile,
   getRemoteStudies,
   isExplorable,
@@ -30,10 +31,18 @@ type ArchiveTile = {
   y: number;
   width: number;
   height: number;
+  /** Absolute depth: the tile's layer depth plus its own small offset. */
   depth: number;
   year: number;
   discipline: string;
   artist: string;
+  /** 0 is the front (featured case studies); 1… are the year layers. */
+  layer: number;
+  /** The case study this tile shows (front tile or a year-layer copy). */
+  studyId?: string;
+  /** Placeholder image and its focal point. */
+  imageIndex?: number;
+  focusIndex?: number;
 };
 
 type ArchiveFilter = {
@@ -84,9 +93,22 @@ const tileLayouts = [
   { id: "40", x: 1148, y: 646, width: 132, height: 74, depth: 100 },
   { id: "41", x: 1168, y: 780, width: 94, height: 112, depth: -120 },
   { id: "42", x: 1418, y: 288, width: 112, height: 72, depth: 40 },
-] satisfies Omit<ArchiveTile, "year" | "discipline" | "artist">[];
+] satisfies Pick<ArchiveTile, "id" | "x" | "y" | "width" | "height" | "depth">[];
 
 const decodedLabel = "PLACEHOLDER TEXT";
+
+const archiveImages = Array.from(
+  { length: 24 },
+  (_, index) =>
+    `/assets/archive/${String(Math.floor(index / 6) + 1).padStart(2, "0")}-${String((index % 6) + 1).padStart(2, "0")}.jpg`,
+);
+const imageFocus = [
+  "50% 50%",
+  "50% 38%",
+  "42% 50%",
+  "58% 50%",
+  "50% 62%",
+];
 
 // Fix: case-study tiles are the largest in the archive. Each takes its cover's
 // shape at a fixed area (about 1.8× the biggest placeholder), grows from its
@@ -94,6 +116,74 @@ const decodedLabel = "PLACEHOLDER TEXT";
 const STUDY_TILE_AREA = 52000;
 const STUDY_TILE_DEPTH = 170;
 const FILTERED_TILE_DEPTH = 120;
+
+// Scrolling travels through depth layers: the featured case studies at the
+// front, then one layer per year from the newest back to 2017. Each layer
+// sits LAYER_GAP deeper than the last; the camera covers them all.
+const YEAR_LAYERS = [...archiveYears].reverse();
+// Layers sit close together so several years show behind the one in view.
+const LAYER_GAP = 420;
+const CAMERA_TRAVEL = LAYER_GAP * YEAR_LAYERS.length;
+const TILES_PER_YEAR = 8;
+// Placeholders are a year layer's main content, so they're drawn larger than
+// the design's (which were sized to frame the case studies).
+const YEAR_TILE_SCALE = 1.4;
+
+/** A design slot enlarged about its centre for a year layer. */
+const yearSlot = (slot: { x: number; y: number; width: number; height: number }) => {
+  const width = Math.round(slot.width * YEAR_TILE_SCALE);
+  const height = Math.round(slot.height * YEAR_TILE_SCALE);
+  return {
+    x: Math.round(slot.x - (width - slot.width) / 2),
+    y: Math.round(slot.y - (height - slot.height) / 2),
+    width,
+    height,
+  };
+};
+const layerZ = (layer: number) => -layer * LAYER_GAP;
+/** Depth of a placeholder within its year layer: near the plane the case
+ *  studies use, so a year in view fills the screen like the front does,
+ *  with a little of the design's depth variation kept. */
+const yearTileDepth = (layer: number, designDepth: number) =>
+  layerZ(layer) + STUDY_TILE_DEPTH - 50 + designDepth * 0.35;
+const layerOfYear = (year: number) => YEAR_LAYERS.indexOf(year) + 1;
+const yearOfLayer = (layer: number) =>
+  layer > 0 ? YEAR_LAYERS[layer - 1] : null;
+
+// Where case-study copies sit within their year layer, by how many there are.
+const yearStudySpots = [
+  [{ x: 800, y: 480 }],
+  [
+    { x: 560, y: 470 },
+    { x: 1060, y: 560 },
+  ],
+  [
+    { x: 520, y: 430 },
+    { x: 1080, y: 470 },
+    { x: 800, y: 780 },
+  ],
+  [
+    { x: 470, y: 330 },
+    { x: 1130, y: 330 },
+    { x: 470, y: 760 },
+    { x: 1130, y: 760 },
+  ],
+  [
+    { x: 420, y: 320 },
+    { x: 1180, y: 320 },
+    { x: 800, y: 520 },
+    { x: 420, y: 790 },
+    { x: 1180, y: 790 },
+  ],
+  [
+    { x: 400, y: 320 },
+    { x: 800, y: 300 },
+    { x: 1200, y: 340 },
+    { x: 420, y: 780 },
+    { x: 820, y: 800 },
+    { x: 1210, y: 760 },
+  ],
+];
 
 // Where each case-study tile is centred in the resting layout: a loose 3×3
 // spread, so the enlarged tiles never overlap one another.
@@ -133,34 +223,53 @@ function studyTileSize(aspect: number) {
   return { width, height: Math.round(STUDY_TILE_AREA / width) };
 }
 
-// Case-study tiles take their real year, discipline and artist; the rest keep
-// the placeholder spread from the Figma source. Case studies added through
-// the editor get extra tiles at their saved positions. Rebuilt whenever
-// those load or change (see applyRemoteStudies in App).
+// The front layer holds the case studies (built-in ones in their design
+// spots, editor-added ones at their saved positions). Each year layer holds
+// copies of that year's case studies (first year only), the placeholders
+// assigned to that year, and repeats of placeholder images to fill it out.
+// Rebuilt whenever added case studies load or change (applyRemoteStudies).
 function buildTiles(): ArchiveTile[] {
-  const designed = tileLayouts.map((tile, index) => {
+  const front: ArchiveTile[] = [];
+  const placeholders: ArchiveTile[] = [];
+
+  tileLayouts.forEach((tile, index) => {
     const study = caseStudyByTile.get(tile.id);
-    return {
+    if (study) {
+      front.push({
+        ...tile,
+        ...studyTileGeometry(tile, study.coverAspect ?? tile.width / tile.height),
+        year: study.years[0],
+        discipline: study.discipline,
+        artist: study.artist,
+        layer: 0,
+        studyId: tile.id,
+      });
+      return;
+    }
+    const year = archiveYears[index % archiveYears.length];
+    const layer = layerOfYear(year);
+    placeholders.push({
       ...tile,
-      ...(study &&
-        studyTileGeometry(tile, study.coverAspect ?? tile.width / tile.height)),
-      year: study?.years[0] ?? archiveYears[index % archiveYears.length],
+      ...yearSlot(tile),
+      depth: yearTileDepth(layer, tile.depth),
+      year,
       discipline:
-        study?.discipline ??
         archiveCategories[
           (index * 3 + Math.floor(index / 4)) % archiveCategories.length
         ],
-      artist: study?.artist ?? archiveArtists[index % archiveArtists.length],
-    };
+      artist: archiveArtists[index % archiveArtists.length],
+      layer,
+      imageIndex: ((Number(tile.id) - 1) * 17) % archiveImages.length,
+      focusIndex: (Number(tile.id) - 1) % imageFocus.length,
+    });
   });
 
-  const all: ArchiveTile[] = [...designed];
   getRemoteStudies().forEach((study) => {
     const aspect = study.coverAspect ?? 1;
     const { width, height } = studyTileSize(aspect);
     // The editor saves a position; older or hand-made entries get a free spot.
-    const centre = study.tilePosition ?? findOpenTileCentre(aspect, all);
-    all.push({
+    const centre = study.tilePosition ?? findOpenTileCentre(aspect, front);
+    front.push({
       id: study.tileId,
       x: Math.round(centre.x - width / 2),
       y: Math.round(centre.y - height / 2),
@@ -170,11 +279,84 @@ function buildTiles(): ArchiveTile[] {
       year: study.years[0],
       discipline: study.discipline,
       artist: study.artist,
+      layer: 0,
+      studyId: study.tileId,
     });
   });
 
-  return all;
+  // Case studies that live only in their year layer (from the master list).
+  // One without a cover isn't shown until it has one.
+  const yearOnly: ArchiveTile[] = allCaseStudies
+    .filter((study) => study.placement === "year" && study.cover)
+    .map((study) => {
+      const { width, height } = studyTileSize(study.coverAspect ?? 1);
+      return {
+        id: study.tileId,
+        x: 0,
+        y: 0,
+        width,
+        height,
+        depth: STUDY_TILE_DEPTH,
+        year: study.years[0],
+        discipline: study.discipline,
+        artist: study.artist,
+        layer: 0,
+        studyId: study.tileId,
+      };
+    });
+
+  const yearTiles = YEAR_LAYERS.flatMap((year, yearIndex) => {
+    const layer = yearIndex + 1;
+    const studies = [
+      ...front.filter((tile) => tile.year === year),
+      ...yearOnly.filter((tile) => tile.year === year),
+    ];
+    const spots =
+      yearStudySpots[Math.min(studies.length, yearStudySpots.length) - 1] ?? [];
+    const copies: ArchiveTile[] = studies.map((tile, index) => {
+      const spot = spots[index] ?? {
+        x: 300 + ((index * 420) % 1000),
+        y: 300 + Math.floor(index / 3) * 360,
+      };
+      const isOwnTile = tile.layer === 0 && yearOnly.includes(tile);
+      return {
+        ...tile,
+        // Featured case studies get a copy here; year-only ones live here.
+        id: isOwnTile ? tile.id : `${tile.studyId}@${year}`,
+        x: Math.round(spot.x - tile.width / 2),
+        y: Math.round(spot.y - tile.height / 2),
+        depth: layerZ(layer) + STUDY_TILE_DEPTH,
+        layer,
+      };
+    });
+    const own = placeholders.filter((tile) => tile.layer === layer);
+    const fillers: ArchiveTile[] = [];
+    for (let n = 0; copies.length + own.length + fillers.length < TILES_PER_YEAR; n += 1) {
+      // Borrow a design slot (and its look) from another year's placeholder.
+      const slot = tileLayouts[(yearIndex * 11 + n * 7) % tileLayouts.length];
+      fillers.push({
+        id: `fill-${year}-${n}`,
+        ...yearSlot(slot),
+        depth: yearTileDepth(layer, slot.depth),
+        year,
+        discipline: archiveCategories[(yearIndex + n * 3) % archiveCategories.length],
+        artist: archiveArtists[(yearIndex + n) % archiveArtists.length],
+        layer,
+        imageIndex: (yearIndex * 7 + n * 5 + 3) % archiveImages.length,
+        focusIndex: (yearIndex + n) % imageFocus.length,
+      });
+    }
+    return [...copies, ...own, ...fillers];
+  });
+
+  return [...front, ...yearTiles];
 }
+
+const studyOf = (tile: ArchiveTile) =>
+  tile.studyId ? caseStudyByTile.get(tile.studyId) : undefined;
+
+/** A year-layer copy of a case study (its main tile is in the front layer). */
+const isStudyCopy = (tile: ArchiveTile) => tile.id.includes("@");
 
 // Areas new tiles keep clear of: the title, logo, index and orbit button.
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -197,11 +379,14 @@ const chromeKeepOut: Box[] = [
  * the fewest placeholders (those step aside anyway). Falls back to spots
  * beyond the view once the canvas is full.
  */
-function findOpenTileCentre(aspect: number, pool: ArchiveTile[] = tiles) {
+function findOpenTileCentre(
+  aspect: number,
+  pool: ArchiveTile[] = tiles.filter((tile) => tile.layer === 0),
+) {
   const { width, height } = studyTileSize(aspect);
   const margin = 36;
   const studyBoxes = pool
-    .filter((tile) => caseStudyByTile.has(tile.id))
+    .filter((tile) => tile.studyId)
     .map((tile) => ({
       left: tile.x - margin,
       top: tile.y - margin,
@@ -228,7 +413,7 @@ function findOpenTileCentre(aspect: number, pool: ArchiveTile[] = tiles) {
         };
         if (blockers.some((blocker) => overlap(box, blocker) > 0)) continue;
         const crowding = pool
-          .filter((tile) => !caseStudyByTile.has(tile.id))
+          .filter((tile) => !tile.studyId)
           .reduce(
             (sum, tile) =>
               sum +
@@ -252,7 +437,7 @@ function findOpenTileCentre(aspect: number, pool: ArchiveTile[] = tiles) {
 let tiles: ArchiveTile[] = buildTiles();
 
 const tileLabel = (tile: ArchiveTile) => {
-  const study = caseStudyByTile.get(tile.id);
+  const study = studyOf(tile);
   return study ? `${study.title} ${study.kind}` : decodedLabel;
 };
 
@@ -267,7 +452,7 @@ type TilePositions = Record<string, { x: number; y: number }>;
  * is drawn at fit * 920 / (920 - (d - 100) * fit).
  */
 function restingView(fit: number) {
-  const studyTiles = tiles.filter((tile) => caseStudyByTile.has(tile.id));
+  const studyTiles = tiles.filter((tile) => tile.layer === 0 && tile.studyId);
   const left = Math.min(...studyTiles.map((tile) => tile.x));
   const right = Math.max(...studyTiles.map((tile) => tile.x + tile.width));
   const top = Math.min(...studyTiles.map((tile) => tile.y));
@@ -298,22 +483,51 @@ function restingView(fit: number) {
 }
 
 
-// Fix: placeholders step aside so the enlarged case-study tiles don't
-// cover them, then nudge apart from one another in the resting layout.
+/** A chrome area (in front-layer coordinates) as seen from a layer drawn at
+ *  `scale` times the front layer's size: perspective scales about the
+ *  centre of the canvas, so the area grows outward by 1 / scale. */
+const zoneAtScale = (zone: Box, scale: number): Box => ({
+  left: 800 + (zone.left - 800) / scale,
+  right: 800 + (zone.right - 800) / scale,
+  top: 514 + (zone.top - 514) / scale,
+  bottom: 514 + (zone.bottom - 514) / scale,
+});
+
+/** How large a layer looks on load, relative to the front layer. */
+const loadScale = (layer: number, fit = 0.9) =>
+  (920 - (STUDY_TILE_DEPTH - 100) * fit) /
+  (920 - (layerZ(layer) - 100) * fit);
+
+// Each layer is laid out on its own. Case studies keep their spots; the rest
+// step aside from them, nudge apart, and keep clear of the chrome (title,
+// logo, filter index, orbit) both when their year is in view and on load.
 const designPositions = (): TilePositions => {
-  const studyTiles = tiles.filter((tile) => caseStudyByTile.has(tile.id));
-  const cleared = makeRoomAroundTiles(
-    studyTiles,
-    Object.fromEntries(
-      tiles.map((tile) => [tile.id, { x: tile.x, y: tile.y }]),
-    ),
-    200,
+  const positions: TilePositions = Object.fromEntries(
+    tiles.map((tile) => [tile.id, { x: tile.x, y: tile.y }]),
   );
-  return separateTiles(
-    cleared,
-    new Set(studyTiles.map((tile) => tile.id)),
-    [INDEX_KEEP_OUT],
-  );
+  const layers = [...new Set(tiles.map((tile) => tile.layer))];
+  layers.forEach((layer) => {
+    const pool = tiles.filter((tile) => tile.layer === layer);
+    const studyTiles = pool.filter((tile) => tile.studyId);
+    const cleared = makeRoomAroundTiles(studyTiles, positions, 200, pool);
+    const obstacles =
+      layer === 0
+        ? [INDEX_KEEP_OUT]
+        : [
+            ...chromeKeepOut,
+            zoneAtScale(INDEX_KEEP_OUT, loadScale(layer)),
+          ];
+    const settled = separateTiles(
+      cleared,
+      new Set(studyTiles.map((tile) => tile.id)),
+      obstacles,
+      pool,
+    );
+    pool.forEach((tile) => {
+      positions[tile.id] = settled[tile.id];
+    });
+  });
+  return positions;
 };
 
 /** Pushes overlapping tiles apart (with a small gap), leaving `fixedIds`
@@ -323,6 +537,7 @@ function separateTiles(
   positions: TilePositions,
   fixedIds: Set<string>,
   obstacles: Box[] = [],
+  pool: ArchiveTile[] = tiles,
 ): TilePositions {
   const gap = 14;
   const next = Object.fromEntries(
@@ -336,8 +551,8 @@ function separateTiles(
 
   for (let pass = 0; pass < 60; pass += 1) {
     let moved = false;
-    tiles.forEach((a, index) => {
-      tiles.slice(index + 1).forEach((b) => {
+    pool.forEach((a, index) => {
+      pool.slice(index + 1).forEach((b) => {
         const movers = [a, b].filter((tile) => !fixedIds.has(tile.id));
         if (movers.length === 0) return;
         const pa = next[a.id];
@@ -368,7 +583,7 @@ function separateTiles(
       });
     });
 
-    tiles.forEach((tile) => {
+    pool.forEach((tile) => {
       if (fixedIds.has(tile.id)) return;
       const p = next[tile.id];
       obstacles.forEach((zone) => {
@@ -401,6 +616,7 @@ function makeRoomAroundTiles(
   focusTiles: ArchiveTile[],
   positions: TilePositions,
   maxShift = 140,
+  pool: ArchiveTile[] = tiles,
 ) {
   const focusIds = new Set(focusTiles.map((tile) => tile.id));
   const focusBounds = focusTiles.map((tile) => {
@@ -414,7 +630,7 @@ function makeRoomAroundTiles(
   });
   const relaxedPositions = { ...positions };
 
-  tiles
+  pool
     .filter((tile) => !focusIds.has(tile.id))
     .forEach((tile) => {
       const origin = positions[tile.id];
@@ -473,18 +689,6 @@ function makeRoomAroundTiles(
   return relaxedPositions;
 }
 
-const archiveImages = Array.from(
-  { length: 24 },
-  (_, index) =>
-    `/assets/archive/${String(Math.floor(index / 6) + 1).padStart(2, "0")}-${String((index % 6) + 1).padStart(2, "0")}.jpg`,
-);
-const imageFocus = [
-  "50% 50%",
-  "50% 38%",
-  "42% 50%",
-  "58% 50%",
-  "50% 62%",
-];
 
 function scrambledLabel(
   seed: string,
@@ -556,6 +760,7 @@ function ArchiveLabel({
 
 function FixedArchiveChrome({
   activeFilter,
+  currentYear,
   onBack,
   onFilter,
   caseStudiesOnly,
@@ -563,6 +768,8 @@ function FixedArchiveChrome({
   onOpenEditor,
 }: {
   activeFilter: ArchiveFilter | null;
+  /** The year layer in view (scrolling); null at the front. */
+  currentYear: number | null;
   onBack: () => void;
   onFilter: (filter: ArchiveFilter) => void;
   caseStudiesOnly: boolean;
@@ -573,9 +780,12 @@ function FixedArchiveChrome({
     filter: ArchiveFilter,
     label = filter.value,
   ) => {
+    // Years mark where the scroll is; the others mark the active filter.
     const isActive =
-      activeFilter?.kind === filter.kind &&
-      activeFilter.value === filter.value;
+      filter.kind === "year"
+        ? currentYear === Number(filter.value)
+        : activeFilter?.kind === filter.kind &&
+          activeFilter.value === filter.value;
 
     return (
       <button
@@ -689,6 +899,8 @@ export default function App() {
   // the pan that centres the case studies when it's in use.
   const [restDepthOffset, setRestDepthOffset] = useState(0);
   const restPan = useRef({ x: 0, y: 0 });
+  // The layer nearest the camera: 0 at the front, then one per year.
+  const [activeLayer, setActiveLayer] = useState(0);
 
   const [tilePositions, setTilePositions] =
     useState<TilePositions>(designPositions);
@@ -746,6 +958,7 @@ export default function App() {
   const tileDragDistance = useRef(0);
   const tileSettleTimers = useRef<Record<string, number>>({});
 
+  const activeLayerRef = useRef(0);
   const camera = useRef({
     zoom: 0,
     targetZoom: 0,
@@ -832,12 +1045,23 @@ export default function App() {
       value.x += (value.targetX - value.x) * panResponse;
       value.y += (value.targetY - value.y) * panResponse;
 
+      const cameraDepth = value.zoom * CAMERA_TRAVEL;
+      const nearestLayer = Math.min(
+        YEAR_LAYERS.length,
+        Math.max(0, Math.round(cameraDepth / LAYER_GAP)),
+      );
+      if (nearestLayer !== activeLayerRef.current) {
+        activeLayerRef.current = nearestLayer;
+        setActiveLayer(nearestLayer);
+      }
+
       const viewport = viewportRef.current;
       if (viewport) {
         viewport.style.setProperty(
           "--zoom",
           value.zoom.toFixed(5),
         );
+        viewport.style.setProperty("--cam", cameraDepth.toFixed(2));
         viewport.style.setProperty("--fit", value.fit.toFixed(5));
         viewport.style.setProperty(
           "--pan-x",
@@ -1046,7 +1270,7 @@ export default function App() {
         ? filteredDepth
         : (tile?.depth ?? 0) + restDepthOffset;
     const worldDepth =
-      -100 + camera.current.zoom * 760 + tileDepth;
+      -100 + camera.current.zoom * CAMERA_TRAVEL + tileDepth;
     const perspectiveScale =
       920 / Math.max(120, 920 - worldDepth * fit);
     const scale = Math.max(fit * perspectiveScale, 0.01);
@@ -1111,14 +1335,46 @@ export default function App() {
     filter: ArchiveFilter | null,
   ) => {
     if (!filter) return true;
+    // Year-layer copies stay put; the front tile stands for the case study.
+    if (isStudyCopy(tile)) return false;
     if (filter.kind === "year") {
-      const years = caseStudyByTile.get(tile.id)?.years ?? [tile.year];
+      const years = studyOf(tile)?.years ?? [tile.year];
       return years.includes(Number(filter.value));
+    }
+    if (filter.kind === "discipline") {
+      const study = studyOf(tile);
+      return (study?.disciplines ?? [tile.discipline]).includes(filter.value);
     }
     return tile[filter.kind] === filter.value;
   };
 
+  /** Flies the camera to a year's layer (or back to the front if that year
+   *  is already in view). Scrolling drives the camera, so this scrolls. */
+  const goToYear = (year: number) => {
+    const layer = layerOfYear(year);
+    if (layer < 1) return;
+    if (activeFilter) clearFilter();
+    const maxScroll =
+      document.documentElement.scrollHeight - window.innerHeight;
+    const target = activeLayer === layer ? 0 : (layer * LAYER_GAP) / CAMERA_TRAVEL;
+    camera.current.targetX = restPan.current.x;
+    camera.current.targetY = restPan.current.y;
+    window.scrollTo(0, maxScroll * target);
+  };
+
+  const clearFilter = () => {
+    setActiveFilter(null);
+    setFilteredDepth(FILTERED_TILE_DEPTH);
+    setTilePositions({ ...homePositions.current });
+    camera.current.targetX = restPan.current.x;
+    camera.current.targetY = restPan.current.y;
+  };
+
   const filterArchive = (filter: ArchiveFilter) => {
+    if (filter.kind === "year") {
+      goToYear(Number(filter.value));
+      return;
+    }
     const isSameFilter =
       activeFilter?.kind === filter.kind &&
       activeFilter.value === filter.value;
@@ -1172,7 +1428,13 @@ export default function App() {
     ) as TilePositions;
 
     if (nextFilter) {
-      nextPositions = makeRoomAroundTiles(matches, nextPositions);
+      // Only the front layer makes room; deeper layers sit far behind.
+      nextPositions = makeRoomAroundTiles(
+        matches,
+        nextPositions,
+        140,
+        tiles.filter((tile) => tile.layer === 0 || matches.includes(tile)),
+      );
     }
 
     const framedTiles = nextFilter ? matches : tiles;
@@ -1202,54 +1464,51 @@ export default function App() {
 
     const boundsWidth = bounds.right - bounds.left;
     const boundsHeight = bounds.bottom - bounds.top;
-    const fillRatio = Math.min(
-      1.48,
-      1400 / boundsWidth,
-      850 / boundsHeight,
-    );
-    const targetZoom = Math.max(
-      0,
-      Math.min(0.58, 1.5 * (1 - 1 / fillRatio)),
-    );
-    const maxScroll =
-      document.documentElement.scrollHeight -
-      window.innerHeight;
+
+    // Fix: the filtered grid is framed by depth alone (scrolling now travels
+    // through the year layers): its tiles move nearer or further until the
+    // set fills the space between the filter index and the right edge, at
+    // most ~1.5× its resting size, and the camera centres it in that space.
+    // Projection as in dragTile: at the front, a tile at depth d is drawn at
+    // fit * 920 / (920 - (d - 100) * fit); pans move by that same scale.
+    let nextFilteredDepth = FILTERED_TILE_DEPTH;
+    let gridShift = 0;
+    if (nextFilter) {
+      const fit = camera.current.fit;
+      const screenScale = (depth: number) =>
+        (fit * 920) / Math.max(120, 920 - (depth - 100) * fit);
+      const indexRight =
+        document.querySelector(".archive-index")?.getBoundingClientRect()
+          .right ?? 0;
+      const spaceLeft = indexRight + 40;
+      const spaceRight = window.innerWidth - 60;
+      const neededScale = Math.min(
+        (spaceRight - spaceLeft) / boundsWidth,
+        (window.innerHeight * 0.68) / boundsHeight,
+        screenScale(FILTERED_TILE_DEPTH) * 1.5,
+      );
+      nextFilteredDepth = Math.min(
+        520,
+        Math.max(-900, 100 + 920 / fit - 920 / neededScale),
+      );
+      gridShift =
+        ((spaceLeft + spaceRight) / 2 - window.innerWidth / 2) /
+        screenScale(nextFilteredDepth);
+      camera.current.targetZoom = 0;
+      window.scrollTo(0, 0);
+    }
 
     // Clearing a filter returns to the resting view (see restingView).
     camera.current.targetX = nextFilter
-      ? 800 - (bounds.left + bounds.right) / 2
+      ? 800 - (bounds.left + bounds.right) / 2 + gridShift
       : restPan.current.x;
     camera.current.targetY = nextFilter
       ? 514 - (bounds.top + bounds.bottom) / 2
       : restPan.current.y;
     camera.current.velocityX = 0;
     camera.current.velocityY = 0;
-    camera.current.targetZoom = targetZoom;
-
-    // Fix: when a filtered set is too big for the screen at the widest zoom,
-    // push its tiles back in depth until it fits inside the chrome (title,
-    // index and orbit button). Projection matches dragTile: at zoom 0 a tile
-    // at depth d is drawn at fit * 920 / (920 - (d - 100) * fit).
-    let nextFilteredDepth = FILTERED_TILE_DEPTH;
-    if (nextFilter) {
-      const fit = camera.current.fit;
-      const screenScale = (depth: number) =>
-        (fit * 920) / Math.max(120, 920 - (depth - 100) * fit);
-      const neededScale = Math.min(
-        (window.innerWidth * 0.8) / boundsWidth,
-        (window.innerHeight * 0.68) / boundsHeight,
-      );
-      if (neededScale < screenScale(FILTERED_TILE_DEPTH)) {
-        nextFilteredDepth = Math.max(
-          -900,
-          100 + 920 / fit - 920 / neededScale,
-        );
-        camera.current.targetZoom = 0;
-      }
-    }
     setFilteredDepth(nextFilteredDepth);
 
-    window.scrollTo(0, maxScroll * camera.current.targetZoom);
     setActiveFilter(nextFilter);
     setTilePositions(nextPositions);
   };
@@ -1266,16 +1525,8 @@ export default function App() {
       return;
     }
 
-    const targetZoom = Math.max(0, camera.current.zoom - 0.08);
-    const maxScroll =
-      document.documentElement.scrollHeight -
-      window.innerHeight;
-
-    camera.current.targetZoom = targetZoom;
-    window.scrollTo(0, maxScroll * targetZoom);
-    setActiveFilter(null);
     // Fix: tiles used to stay in the filter grid after the filter was cleared.
-    setTilePositions({ ...homePositions.current });
+    clearFilter();
   };
 
   // Fix: BACK steps out one level at a time. A filter clears first. Next, a
@@ -1288,9 +1539,9 @@ export default function App() {
       return;
     }
 
-    const maxScroll =
-      document.documentElement.scrollHeight - window.innerHeight;
-    const introScroll = maxScroll * 0.4;
+    // Fix: the opening view is the front layer (scroll 0); this still
+    // pointed at the old zoomed-in intro.
+    const introScroll = 0;
     const value = camera.current;
     const viewMoved =
       Math.abs(value.targetX) > 1 ||
@@ -1317,7 +1568,7 @@ export default function App() {
   ) => {
     event.stopPropagation();
     if (tileDragDistance.current > 6) return;
-    const study = caseStudyByTile.get(tile.id);
+    const study = studyOf(tile);
     if (isExplorable(study)) setSelectedStudy(study!);
   };
 
@@ -1326,7 +1577,7 @@ export default function App() {
     tile: ArchiveTile,
   ) => {
     if (event.key !== "Enter" && event.key !== " ") return;
-    const study = caseStudyByTile.get(tile.id);
+    const study = studyOf(tile);
     if (!isExplorable(study)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -1362,18 +1613,27 @@ export default function App() {
                   tile,
                   activeFilter,
                 );
-                const study = caseStudyByTile.get(tile.id);
+                const study = studyOf(tile);
                 const explorable = isExplorable(study);
                 const isPlaceholderHidden =
                   caseStudiesOnly && !study;
+                const isFilteredIn = Boolean(activeFilter && isRelevant);
+                const effectiveDepth = isFilteredIn
+                  ? filteredDepth
+                  : tile.depth + restDepthOffset;
+                // Layers already flown past, or still far off, are skipped.
+                const isPassed = !isFilteredIn && tile.layer < activeLayer;
+                const isFar = !isFilteredIn && tile.layer > activeLayer + 7;
 
                 return (
                   <article
                     aria-hidden={isPlaceholderHidden || undefined}
-                    className={`archive-tile${explorable ? "" : " archive-tile--static"}${study ? " archive-tile--study" : " archive-tile--placeholder"}${isPlaceholderHidden ? " archive-tile--hidden" : ""}${activeFilter ? isRelevant ? " archive-tile--relevant" : " archive-tile--irrelevant" : ""}${settlingTiles.includes(tile.id) ? " archive-tile--settling" : ""}${draggingTile === tile.id ? " archive-tile--dragging" : ""}`}
+                    className={`archive-tile${explorable ? "" : " archive-tile--static"}${study ? " archive-tile--study" : " archive-tile--placeholder"}${isPlaceholderHidden ? " archive-tile--hidden" : ""}${activeFilter ? isRelevant ? " archive-tile--relevant" : " archive-tile--irrelevant" : ""}${settlingTiles.includes(tile.id) ? " archive-tile--settling" : ""}${draggingTile === tile.id ? " archive-tile--dragging" : ""}${isPassed ? " archive-tile--passed" : ""}${isFar ? " archive-tile--far" : ""}`}
                     key={tile.id}
                     role={explorable ? "button" : undefined}
-                    tabIndex={explorable && isRelevant ? 0 : -1}
+                    tabIndex={
+                      explorable && isRelevant && !isPassed && !isFar ? 0 : -1
+                    }
                     aria-label={
                       explorable
                         ? `Explore ${study!.title}, ${study!.kind}, ${study!.years.join(" and ")}`
@@ -1413,12 +1673,14 @@ export default function App() {
                         height: tile.height,
                         // Fix: filtered tiles share one depth and parallax,
                         // so their equal spacing reads as equal on screen.
-                        "--depth": `${activeFilter && isRelevant ? filteredDepth : tile.depth + restDepthOffset}px`,
+                        "--depth": `${effectiveDepth}px`,
+                        "--depth-n": effectiveDepth,
+                        // Parallax follows the tile's offset within its layer.
                         "--parallax":
                           0.45 +
-                          (((activeFilter && isRelevant
+                          (((isFilteredIn
                             ? filteredDepth
-                            : tile.depth) +
+                            : tile.depth - layerZ(tile.layer)) +
                             150) /
                             300) *
                             0.7,
@@ -1430,23 +1692,15 @@ export default function App() {
                         className="archive-image"
                         src={
                           study?.cover ??
-                          archiveImages[
-                            ((Number(tile.id) - 1) * 17) %
-                              archiveImages.length
-                          ]
+                          archiveImages[tile.imageIndex ?? 0]
                         }
                         alt=""
                         draggable="false"
-                        loading={
-                          Number(tile.id) > 12 ? "lazy" : "eager"
-                        }
+                        loading={tile.layer <= 2 ? "eager" : "lazy"}
                         style={{
                           objectPosition: study?.cover
                             ? "50% 50%"
-                            : imageFocus[
-                                (Number(tile.id) - 1) %
-                                  imageFocus.length
-                              ],
+                            : imageFocus[tile.focusIndex ?? 0],
                         }}
                       />
                       {explorable && (
@@ -1491,6 +1745,7 @@ export default function App() {
 
         <FixedArchiveChrome
           activeFilter={activeFilter}
+          currentYear={yearOfLayer(activeLayer)}
           onBack={backFromArchive}
           onFilter={filterArchive}
           caseStudiesOnly={caseStudiesOnly}

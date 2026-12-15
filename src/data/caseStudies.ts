@@ -31,6 +31,12 @@ export type CaseStudy = {
   years: number[];
   /** Must be one of the index's disciplines. */
   discipline: string;
+  /** Every discipline it belongs to (filters match any); defaults to
+   *  [discipline]. */
+  disciplines?: string[];
+  /** "front" (default): a featured tile in the front layer, with a copy in
+   *  its first year's layer. "year": only in its first year's layer. */
+  placement?: "front" | "year";
   /** Must be one of the index's artists. */
   artist: string;
   cover?: string;
@@ -47,6 +53,8 @@ export type CaseStudy = {
   tilePosition?: { x: number; y: number };
   updatedAt?: string;
 };
+
+import { sheetCaseStudies } from "./sheetCaseStudies";
 
 // Each case study's images live in public/assets/case-studies/<id>/, named
 // 00-cover and then NN-<step>, so a re-export can overwrite them in place.
@@ -821,8 +829,15 @@ export const caseStudies: CaseStudy[] = [
   },
 ];
 
+/** Every built-in case study: the featured ones above, plus those generated
+ *  from the master-list spreadsheet (see sheetCaseStudies.ts). */
+export const allCaseStudies: CaseStudy[] = [
+  ...caseStudies,
+  ...sheetCaseStudies,
+];
+
 export const caseStudyByTile = new Map(
-  caseStudies.map((study) => [study.tileId, study]),
+  allCaseStudies.map((study) => [study.tileId, study]),
 );
 
 // Case studies added through the site's editor. They load at runtime and are
@@ -834,7 +849,7 @@ export const getRemoteStudies = () => remoteStudies;
 export function setRemoteStudies(studies: CaseStudy[]) {
   remoteStudies.forEach((study) => caseStudyByTile.delete(study.tileId));
   remoteStudies = studies
-    .filter((study) => !caseStudies.some((own) => own.tileId === study.tileId))
+    .filter((study) => !allCaseStudies.some((own) => own.tileId === study.tileId))
     .map((study) => ({ ...study, remote: true }));
   remoteStudies.forEach((study) => caseStudyByTile.set(study.tileId, study));
 }

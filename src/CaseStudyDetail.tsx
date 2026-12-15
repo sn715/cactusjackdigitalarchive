@@ -422,10 +422,20 @@ export default function CaseStudyDetail({
           }
         });
 
-        // The end of the gallery always shows the sources.
+        // Fix: the top of the gallery always shows the overview ("Explore").
+        // Images slide in from below on open, so during that animation a
+        // step's image could sit nearer the focus line and open on step 1.
         const element = scroller();
+        const atTop = !element || element.scrollTop < 24;
+        if (atTop) {
+          closestSection = 0;
+          closestImage = 0;
+        }
+
+        // The end of the gallery always shows the sources.
         if (
           element &&
+          !atTop &&
           element.scrollHeight > element.clientHeight &&
           element.scrollTop + element.clientHeight >=
             element.scrollHeight - 4
@@ -556,6 +566,20 @@ export default function CaseStudyDetail({
                     </figure>
                   );
                 })}
+
+                {/* A step without a picture still needs a place in the
+                    gallery, so scrolling (and the step index) can reach its
+                    copy. It gets a quiet card with its number and title. */}
+                {section.kind === "step" && section.images.length === 0 && (
+                  <div
+                    className="archive-detail__text-step"
+                    data-section={sectionIndex}
+                    aria-hidden="true"
+                  >
+                    <span>{pad(section.step + 1)}</span>
+                    {steps[section.step].title}
+                  </div>
+                )}
 
                 {section.kind === "sources" && (
                   <div
