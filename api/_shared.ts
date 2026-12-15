@@ -43,19 +43,50 @@ export const errorResponse = (error: unknown) => {
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 /**
- * Editing is open to anyone while EDITOR_PASSWORD is unset. Setting it on
- * Vercel locks editing behind that password (checked in constant time).
+ * Removing entries (and editing anyone's) needs ADMIN_PASSWORD, set on
+ * Vercel. Until it's set, nobody can remove anything through the site.
  */
-export function requireEditor(password: string | null | undefined) {
-  const expected = process.env.EDITOR_PASSWORD;
-  if (!expected) return;
+export function requireAdmin(password: string | null | undefined) {
+  const expected = process.env.ADMIN_PASSWORD;
+  if (!expected) {
+    throw new HttpError(
+      503,
+      "The admin password isn't set up yet. Add ADMIN_PASSWORD in Vercel.",
+    );
+  }
   if (!password || !timingSafeEqual(digest(password), digest(expected))) {
-    throw new HttpError(401, "Wrong password.");
+    throw new HttpError(401, "Wrong admin password.");
   }
 }
 
-export const passwordFrom = (request: Request) =>
-  request.headers.get("x-editor-password");
+export const adminPasswordFrom = (request: Request) =>
+  request.headers.get("x-admin-password");
+
+export const isAdmin = (request: Request) => {
+  try {
+    requireAdmin(adminPasswordFrom(request));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// Whoever adds an entry gets a secret edit key (kept in their browser). Only
+// its hash is stored, so the public data never reveals it.
+export const newEditKey = () => randomBytes(24).toString("base64url");
+export const hashEditKey = (key: string) => digest(key).toString("hex");
+
+export function ownsStudy(request: Request, study: StoredCaseStudy) {
+  const key = request.headers.get("x-edit-key");
+  if (!key || !study.editKeyHash) return false;
+  const expected = Buffer.from(study.editKeyHash, "hex");
+  const given = digest(key);
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+
+/** What the public API returns: everything except the edit-key hash. */
+export const publicStudy = ({ editKeyHash: _hidden, ...study }: StoredCaseStudy) =>
+  study;
 
 // ---------------------------------------------------------------- validation
 
@@ -68,10 +99,12 @@ export type StoredCaseStudy = {
   kind: string;
   years: number[];
   discipline: string;
+  /** "" when the entry isn't tied to one of the index's artists. */
   artist: string;
+  /** Who added it, shown as "By …" on the entry. */
+  contributor: { name: string; url?: string };
   cover: string;
   coverAspect: number;
-  tilePosition: { x: number; y: number };
   steps: {
     title: string;
     lesson: string;
@@ -83,6 +116,8 @@ export type StoredCaseStudy = {
   sources: Record<string, Link>;
   sourceList: string[];
   updatedAt: string;
+  /** sha256 of the contributor's edit key (never sent to browsers). */
+  editKeyHash?: string;
 };
 
 const fail = (message: string): never => {
@@ -153,14 +188,15 @@ const slug = (value: string) =>
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 40) || "case-study";
+    .slice(0, 40) || "entry";
 
 export const isValidId = (id: unknown): id is string =>
   typeof id === "string" && /^[a-z0-9-]{1,60}$/.test(id);
 
-/** Validates an incoming case study and returns a clean copy. */
+/** Validates an incoming entry and returns a clean copy (without its edit
+ *  key hash, which the caller adds). */
 export function sanitizeStudy(input: unknown, existingId?: string): StoredCaseStudy {
-  if (!isRecord(input)) fail("Expected a case study.");
+  if (!isRecord(input)) fail("Expected an entry.");
   const body = input as Record<string, unknown>;
 
   const title = text(body.title, "Title", 120);
@@ -176,10 +212,18 @@ export function sanitizeStudy(input: unknown, existingId?: string): StoredCaseSt
     fail(`Years must be between ${YEARS.min} and ${YEARS.max}.`);
   }
 
-  const discipline = text(body.discipline, "Discipline", 40);
-  if (!DISCIPLINES.includes(discipline)) fail("Pick a discipline from the list.");
-  const artist = text(body.artist, "Artist", 40);
-  if (!ARTISTS.includes(artist)) fail("Pick an artist from the list.");
+  const discipline = text(body.discipline, "Category", 40);
+  if (!DISCIPLINES.includes(discipline)) fail("Pick a category from the list.");
+  const artist = text(body.artist, "Artist", 40, false);
+  if (artist && !ARTISTS.includes(artist)) fail("Pick an artist from the list.");
+
+  const contributorInput = isRecord(body.contributor) ? body.contributor : {};
+  const contributor: StoredCaseStudy["contributor"] = {
+    name: text(contributorInput.name, "Your name", 80),
+  };
+  if (contributorInput.url) {
+    contributor.url = webUrl(contributorInput.url, "Your link");
+  }
 
   const sourcesInput = isRecord(body.sources) ? body.sources : {};
   const sourceKeys = Object.keys(sourcesInput);
@@ -204,7 +248,7 @@ export function sanitizeStudy(input: unknown, existingId?: string): StoredCaseSt
     );
     const learn = (Array.isArray(rawStep.learn) ? rawStep.learn : [])
       .slice(0, 12)
-      .map((item) => link(item, `${label} Learn-it link`));
+      .map((item) => link(item, `${label} Resources link`));
     const images = (Array.isArray(rawStep.images) ? rawStep.images : [])
       .slice(0, 8)
       .map((image) => imageUrl(image, `${label} image`));
@@ -219,7 +263,6 @@ export function sanitizeStudy(input: unknown, existingId?: string): StoredCaseSt
     };
   });
 
-  const position = isRecord(body.tilePosition) ? body.tilePosition : {};
   const sourceList = (Array.isArray(body.sourceList) ? body.sourceList : []).filter(
     (key): key is string => typeof key === "string" && key in sources,
   );
@@ -232,12 +275,9 @@ export function sanitizeStudy(input: unknown, existingId?: string): StoredCaseSt
     years,
     discipline,
     artist,
+    contributor,
     cover: imageUrl(body.cover, "Cover image"),
     coverAspect: number(body.coverAspect, "Cover aspect", 0.4, 2.5),
-    tilePosition: {
-      x: number(position.x, "Tile position", -600, 2200),
-      y: number(position.y, "Tile position", -600, 1700),
-    },
     steps,
     sources,
     sourceList: sourceList.length ? sourceList : Object.keys(sources),

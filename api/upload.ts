@@ -1,13 +1,12 @@
-// POST /api/upload — issues tokens so the editor uploads images straight to
-// Vercel Blob (no function body-size limit). The editor password travels as
-// the client payload and is checked before any token is issued.
+// POST /api/upload — issues tokens so anyone adding an entry can upload images
+// straight to Vercel Blob (no function body-size limit). Only image types, up
+// to 15MB, into the image folder.
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import {
   HttpError,
   IMAGE_PREFIX,
   errorResponse,
   json,
-  requireEditor,
 } from "./_shared.js";
 
 export async function POST(request: Request) {
@@ -16,8 +15,7 @@ export async function POST(request: Request) {
     const result = await handleUpload({
       body,
       request,
-      onBeforeGenerateToken: async (pathname, clientPayload) => {
-        requireEditor(clientPayload);
+      onBeforeGenerateToken: async (pathname) => {
         if (!pathname.startsWith(IMAGE_PREFIX)) {
           throw new HttpError(400, "Uploads must go to the image folder.");
         }

@@ -1,22 +1,18 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { CaseStudy, Link } from "./data/caseStudies";
 import {
-  archiveArtists,
   archiveCategories,
   archiveYears,
 } from "./data/archiveIndex";
 import {
-  deleteStudy,
-  forgetPassword,
+  ownEntryIds,
   saveStudy,
-  storedPassword,
-  unlockEditor,
   uploadImage,
 } from "./lib/editorApi";
 
-// Password-gated editor for case studies added on the site. Each one gets its
-// own new tile on the canvas. The nine built-in case studies live in
-// src/data/caseStudies.ts and are edited in code.
+// Adds community entries from the site. Anyone can add one, and the browser
+// that added an entry can edit it later. Cactus Jack's own entries live in
+// src/data/ and are edited in code.
 
 type ImageSlot = { key: string; url?: string; file?: File; preview: string };
 
@@ -34,12 +30,13 @@ type StepDraft = {
 
 type Draft = {
   id?: string;
-  tilePosition?: { x: number; y: number };
   title: string;
   kind: string;
   years: string;
   discipline: string;
   artist: string;
+  contributorName: string;
+  contributorUrl: string;
   cover: ImageSlot | null;
   steps: StepDraft[];
 };
@@ -57,12 +54,14 @@ const emptyStep = (): StepDraft => ({
   images: [],
 });
 
-const emptyDraft = (): Draft => ({
+const emptyDraft = (year?: number): Draft => ({
   title: "",
   kind: "",
-  years: "",
+  years: year ? String(year) : "",
   discipline: archiveCategories[0],
-  artist: archiveArtists[0],
+  artist: "",
+  contributorName: "",
+  contributorUrl: "",
   cover: null,
   steps: [emptyStep()],
 });
@@ -82,12 +81,13 @@ function draftFromStudy(study: CaseStudy): Draft {
   const sources = study.sources ?? {};
   return {
     id: study.id,
-    tilePosition: study.tilePosition,
     title: study.title,
     kind: study.kind,
     years: study.years.join(", "),
     discipline: study.discipline,
     artist: study.artist,
+    contributorName: study.contributor?.name ?? "",
+    contributorUrl: study.contributor?.url ?? "",
     cover: study.cover ? urlSlot(study.cover) : null,
     steps: (study.steps ?? []).map((step) => ({
       key: nextKey(),
@@ -142,6 +142,10 @@ function validate(draft: Draft): string | null {
     return `Years must be between ${first} and ${last}.`;
   }
   if (years.length > 4) return "Use at most four years.";
+  if (!draft.contributorName.trim()) return "Add your name or handle.";
+  if (draft.contributorUrl.trim() && !isWebUrl(draft.contributorUrl.trim())) {
+    return "Your link isn't a web address (start it with https://).";
+  }
   if (!draft.cover) return "Add a cover image.";
   if (!draft.steps.length) return "Add at least one step.";
   for (const [index, step] of draft.steps.entries()) {
@@ -177,28 +181,33 @@ const imageAspect = (src: string) =>
     image.src = src;
   });
 
+type View = "list" | "form";
+
 export default function CaseStudyEditor({
   studies,
-  findTileCentre,
+  startYear,
   onChange,
   onClose,
 }: {
   studies: CaseStudy[];
-  findTileCentre: (aspect: number) => { x: number; y: number };
+  /** Opens straight on a new entry for this year (from a + slot). */
+  startYear?: number;
   onChange: (studies: CaseStudy[]) => void;
   onClose: () => void;
 }) {
   const titleId = useId();
-  const [password, setPassword] = useState(storedPassword);
-  // "checking": asking the server whether editing needs a password at all.
-  const [view, setView] = useState<"checking" | "unlock" | "list" | "form">(
-    storedPassword() ? "list" : "checking",
+  const [ownIds, setOwnIds] = useState(ownEntryIds);
+  const ownStudies = studies.filter((study) => ownIds.has(study.id));
+  // Opens on a new entry, unless the visitor has entries of their own to
+  // come back to (and didn't come from a year's + slot).
+  const opensOnForm = startYear !== undefined || ownStudies.length === 0;
+  const [view, setView] = useState<View>(opensOnForm ? "form" : "list");
+  const [draft, setDraft] = useState<Draft | null>(() =>
+    opensOnForm ? emptyDraft(startYear) : null,
   );
-  const [passwordInput, setPasswordInput] = useState("");
-  const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const objectUrls = useRef<string[]>([]);
 
   useEffect(() => {
@@ -215,29 +224,8 @@ export default function CaseStudyEditor({
     [],
   );
 
-  // Editing is open unless EDITOR_PASSWORD is set on the server.
-  useEffect(() => {
-    if (view !== "checking") return;
-    unlockEditor("")
-      .then(() => {
-        setPassword("");
-        setView("list");
-      })
-      .catch((caught: unknown) => {
-        setView("unlock");
-        const message = caught instanceof Error ? caught.message : "";
-        if (message !== "Wrong password.") setError(message);
-      });
-  }, [view]);
-
   const fail = (caught: unknown) => {
-    const message = caught instanceof Error ? caught.message : String(caught);
-    if (message === "Wrong password.") {
-      forgetPassword();
-      setPassword(null);
-      setView("unlock");
-    }
-    setError(message);
+    setError(caught instanceof Error ? caught.message : String(caught));
   };
 
   const fileSlots = (files: FileList | null) =>
@@ -272,25 +260,9 @@ export default function CaseStudyEditor({
       return { ...current, steps };
     });
 
-  const unlock = async (event: FormEvent) => {
-    event.preventDefault();
-    setError(null);
-    setBusy("Checking…");
-    try {
-      await unlockEditor(passwordInput);
-      setPassword(passwordInput);
-      setPasswordInput("");
-      setView("list");
-    } catch (caught) {
-      fail(caught);
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (!draft || password === null) return;
+    if (!draft) return;
     const problem = validate(draft);
     if (problem) {
       setError(problem);
@@ -305,7 +277,7 @@ export default function CaseStudyEditor({
       const uploaded = new Map<string, string>();
       for (const [index, slot] of pending.entries()) {
         setBusy(`Uploading image ${index + 1} of ${pending.length}…`);
-        uploaded.set(slot.key, await uploadImage(slot.file!, password));
+        uploaded.set(slot.key, await uploadImage(slot.file!));
       }
       const urlOf = (slot: ImageSlot) => slot.url ?? uploaded.get(slot.key)!;
 
@@ -330,9 +302,14 @@ export default function CaseStudyEditor({
         years: parseYears(draft.years),
         discipline: draft.discipline,
         artist: draft.artist,
+        contributor: {
+          name: draft.contributorName.trim(),
+          ...(draft.contributorUrl.trim()
+            ? { url: draft.contributorUrl.trim() }
+            : {}),
+        },
         cover: urlOf(draft.cover!),
         coverAspect,
-        tilePosition: draft.tilePosition ?? findTileCentre(coverAspect),
         steps: draft.steps.map((step) => ({
           title: step.title.trim(),
           lesson: step.lesson.trim(),
@@ -348,26 +325,17 @@ export default function CaseStudyEditor({
       study.sources = sources;
       study.sourceList = Object.keys(sources);
 
-      const saved = await saveStudy(study, password);
+      const saved = await saveStudy(study);
       const others = studies.filter((existing) => existing.id !== saved.id);
       onChange([...others, saved]);
+      setOwnIds(ownEntryIds());
+      setNotice(
+        draft.id
+          ? `Saved “${saved.title}”.`
+          : `“${saved.title}” is live. Find it in the Community view, in ${saved.years[0]}.`,
+      );
       setDraft(null);
       setView("list");
-    } catch (caught) {
-      fail(caught);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const remove = async (id: string) => {
-    if (password === null) return;
-    setError(null);
-    setBusy("Deleting…");
-    try {
-      await deleteStudy(id, password);
-      onChange(studies.filter((study) => study.id !== id));
-      setConfirmingDelete(null);
     } catch (caught) {
       fail(caught);
     } finally {
@@ -424,9 +392,9 @@ export default function CaseStudyEditor({
           <h2 id={titleId}>
             {view === "form"
               ? draft?.id
-                ? "Edit case study"
-                : "New case study"
-              : "Case studies"}
+                ? "Edit entry"
+                : "Add an entry"
+              : "Your entries"}
           </h2>
           <button
             type="button"
@@ -443,29 +411,15 @@ export default function CaseStudyEditor({
             {error}
           </p>
         )}
-        {(busy || view === "checking") && (
-          <p className="archive-editor__status" role="status">
-            {busy ?? "Opening the editor…"}
+        {notice && !error && view !== "form" && (
+          <p className="archive-editor__notice" role="status">
+            {notice}
           </p>
         )}
-
-        {view === "unlock" && (
-          <form className="archive-editor__unlock" onSubmit={unlock}>
-            <p>Enter the editor password to add or change case studies.</p>
-            <label>
-              Password
-              <input
-                type="password"
-                autoFocus
-                autoComplete="current-password"
-                value={passwordInput}
-                onChange={(event) => setPasswordInput(event.target.value)}
-              />
-            </label>
-            <button type="submit" disabled={!passwordInput || Boolean(busy)}>
-              Unlock
-            </button>
-          </form>
+        {busy && (
+          <p className="archive-editor__status" role="status">
+            {busy}
+          </p>
         )}
 
         {view === "list" && (
@@ -475,63 +429,38 @@ export default function CaseStudyEditor({
               className="archive-editor__primary"
               onClick={() => {
                 setError(null);
+                setNotice(null);
                 setDraft(emptyDraft());
                 setView("form");
               }}
             >
-              + New case study
+              + Add an entry
             </button>
-            {studies.length === 0 ? (
-              <p className="archive-editor__hint">  
+            {ownStudies.length === 0 ? (
+              <p className="archive-editor__hint">
+                Entries you add from this browser show up here, so you can edit them later.
               </p>
             ) : (
               <ul>
-                {studies.map((study) => (
+                {ownStudies.map((study) => (
                   <li key={study.id}>
                     {study.cover && <img src={study.cover} alt="" />}
                     <span>
                       <strong>{study.title}</strong>
                       {study.kind} · {study.years.join(" / ")}
                     </span>
-                    {confirmingDelete === study.id ? (
-                      <>
-                        <button
-                          type="button"
-                          className="archive-editor__danger"
-                          disabled={Boolean(busy)}
-                          onClick={() => remove(study.id)}
-                        >
-                          Delete for good
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmingDelete(null)}
-                        >
-                          Keep
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={Boolean(busy)}
-                          onClick={() => {
-                            setError(null);
-                            setDraft(draftFromStudy(study));
-                            setView("form");
-                          }}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(busy)}
-                          onClick={() => setConfirmingDelete(study.id)}
-                        >
-                          Delete
-                        </button>
-                      </>
-                    )}
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => {
+                        setError(null);
+                        setNotice(null);
+                        setDraft(draftFromStudy(study));
+                        setView("form");
+                      }}
+                    >
+                      Edit
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -568,7 +497,7 @@ export default function CaseStudyEditor({
                   />
                 </label>
                 <label>
-                  Discipline
+                  Category
                   <select
                     value={draft.discipline}
                     onChange={(event) =>
@@ -581,15 +510,26 @@ export default function CaseStudyEditor({
                   </select>
                 </label>
                 <label>
-                  Artist
-                  <select
-                    value={draft.artist}
-                    onChange={(event) => updateDraft({ artist: event.target.value })}
-                  >
-                    {archiveArtists.map((artist) => (
-                      <option key={artist}>{artist}</option>
-                    ))}
-                  </select>
+                  Your name or handle
+                  <input
+                    placeholder="Shown as “By …” on your entry"
+                    autoComplete="name"
+                    value={draft.contributorName}
+                    onChange={(event) =>
+                      updateDraft({ contributorName: event.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  Your link (optional)
+                  <input
+                    type="url"
+                    placeholder="https://instagram.com/…"
+                    value={draft.contributorUrl}
+                    onChange={(event) =>
+                      updateDraft({ contributorUrl: event.target.value })
+                    }
+                  />
                 </label>
               </div>
 
@@ -607,8 +547,8 @@ export default function CaseStudyEditor({
               <p className="archive-editor__hint">
                 Text: leave a blank line between paragraphs. Wrap titles in
                 *asterisks* for italics, and write [link text](https://…) for
-                a link inside a paragraph. Sources and Learn-it links go one
-                per line as <code>Label | https://…</code>; Learn-it lines can
+                a link inside a paragraph. Sources and Resources links go one
+                per line as <code>Label | https://…</code>; Resources lines can
                 add <code>| a short note</code>.
               </p>
 
@@ -689,7 +629,7 @@ export default function CaseStudyEditor({
                       />
                     </label>
                     <label>
-                      📚 Learn it
+                      Resources
                       <textarea
                         rows={3}
                         placeholder="StudioBinder: Film Lookbooks | https://… | It covers…"
@@ -731,7 +671,9 @@ export default function CaseStudyEditor({
                   onClick={() => {
                     setError(null);
                     setDraft(null);
-                    setView("list");
+                    // A visitor with nothing saved has no list to go back to.
+                    if (ownStudies.length === 0) onClose();
+                    else setView("list");
                   }}
                 >
                   Cancel

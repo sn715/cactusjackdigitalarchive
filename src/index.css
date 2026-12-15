@@ -209,89 +209,62 @@
   outline: none;
 }
 
+/* Cactus Jack / Community: two options, the current one filled. */
 .archive-toggle {
   position: absolute;
   bottom: var(--chrome-top);
   left: clamp(24px, 2.6vw, 46px);
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0;
+  padding: 3px;
+  border: 1px solid rgba(245, 242, 234, 0.32);
+  border-radius: 999px;
+  pointer-events: auto;
+}
+
+.archive-toggle__option {
+  padding: 7px 14px 6px;
   border: 0;
+  border-radius: 999px;
   background: transparent;
-  color: rgba(245, 242, 234, 0.5);
+  color: rgba(245, 242, 234, 0.58);
   font: inherit;
   font-size: clamp(12px, 0.85vw, 15px);
   letter-spacing: 0.04em;
+  line-height: 1;
   text-transform: uppercase;
   cursor: pointer;
-  pointer-events: auto;
-  transition: color 180ms ease;
+  transition:
+    background-color 220ms ease,
+    color 180ms ease;
 }
 
-.archive-toggle:hover,
-.archive-toggle:focus-visible,
-.archive-toggle[aria-pressed="true"] {
+.archive-toggle__option:hover,
+.archive-toggle__option:focus-visible {
   color: #f5f2ea;
   outline: none;
 }
 
-.archive-toggle:focus-visible .archive-toggle__switch {
-  outline: 1px solid #f5f2ea;
-  outline-offset: 3px;
+.archive-toggle__option:focus-visible {
+  box-shadow: 0 0 0 1px #f5f2ea;
 }
 
-.archive-toggle__switch {
-  position: relative;
-  width: 28px;
-  height: 14px;
-  border: 1px solid currentColor;
-  border-radius: 7px;
-}
-
-.archive-toggle__switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.archive-toggle[aria-pressed="true"] .archive-toggle__switch::after {
-  transform: translateX(14px);
-}
-
-/* Opens the case-study editor; mirrors the toggle in the opposite corner. */
-.archive-add {
-  position: absolute;
-  bottom: var(--chrome-top);
-  right: clamp(24px, 2.6vw, 46px);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: rgba(245, 242, 234, 0.5);
-  font: inherit;
-  font-size: clamp(12px, 0.85vw, 15px);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  cursor: pointer;
-  pointer-events: auto;
-  transition: color 180ms ease;
-}
-
-.archive-add:hover,
-.archive-add:focus-visible {
+.archive-toggle__option[aria-pressed="true"] {
+  background: rgba(245, 242, 234, 0.14);
   color: #f5f2ea;
-  outline: none;
 }
 
-.archive-add:focus-visible {
-  text-decoration: underline;
-  text-underline-offset: 4px;
+/* Shown mid-screen when a category (and year) has no entries. */
+.archive-empty-note {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  color: rgba(245, 242, 234, 0.72);
+  font-size: clamp(13px, 1vw, 17px);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
 /* ---------------------------------------------------------- editor panel */
@@ -558,28 +531,23 @@
   color: #f0a29d;
 }
 
+.archive-editor__notice {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border: 1px solid rgba(160, 214, 160, 0.5);
+  color: #cdeccd;
+  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
+  font-size: 14px;
+  text-transform: none;
+}
+
 .archive-editor__status {
   border: 1px solid rgba(143, 194, 232, 0.5);
   color: #bcdcf2;
 }
 
-.archive-editor__unlock {
-  display: grid;
-  gap: 14px;
-  max-width: 360px;
-}
 
-.archive-editor__unlock p {
-  margin: 0;
-  text-transform: none;
-  color: rgba(245, 242, 234, 0.7);
-  font-family: "Trade Gothic Next LT Pro Cn", "Arial Narrow", sans-serif;
-  font-size: 14px;
-}
 
-.archive-editor__unlock button {
-  justify-self: start;
-}
 
 .archive-editor__list {
   display: grid;
@@ -674,7 +642,7 @@
   top: 40.5%;
   left: clamp(24px, 2.6vw, 46px);
   display: grid;
-  grid-template-columns: 4ch 8ch 11ch;
+  grid-template-columns: 4ch 14ch;
   column-gap: clamp(36px, 3.4vw, 64px);
   /* Fix: was 0.17, too faint to read; hover and active stay full white. */
   color: rgba(245, 242, 234, 0.58);
@@ -983,7 +951,7 @@
   color: rgba(245, 242, 234, 0.3);
 }
 
-/* "Case studies only": placeholders keep their space but aren't drawn. */
+/* Tiles from the other view keep their space but aren't drawn. */
 .archive-tile--hidden,
 .archive-tile--hidden:hover {
   opacity: 0;
@@ -996,6 +964,32 @@
 
 .archive-tile:active {
   cursor: grabbing;
+}
+
+/* A year layer's empty slot (Community view): a faint outline and a "+". */
+.archive-tile--add {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px dashed rgba(245, 242, 234, 0.3);
+  /* Dark enough that the layers behind don't read through the slot. */
+  background: rgba(14, 14, 14, 0.88);
+  color: rgba(245, 242, 234, 0.42);
+  font: inherit;
+  font-size: 34px;
+  font-weight: 300;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.archive-tile--add:hover,
+.archive-tile--add:focus-visible,
+.archive-tile--add:active {
+  border-color: rgba(245, 242, 234, 0.7);
+  background: rgba(30, 30, 30, 0.92);
+  color: #f5f2ea;
+  cursor: pointer;
+  outline: none;
 }
 
 .archive-tile--dragging,
@@ -1559,14 +1553,13 @@
   .archive-toggle {
     bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
     left: max(14px, env(safe-area-inset-left));
+  }
+
+  .archive-toggle__option {
+    padding: 6px 10px 5px;
     font-size: 10px;
   }
 
-  .archive-add {
-    bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
-    right: max(14px, env(safe-area-inset-right));
-    font-size: 10px;
-  }
 
   .archive-back {
     left: max(6px, calc(env(safe-area-inset-left) + 6px));
@@ -1594,7 +1587,7 @@
   .archive-index {
     top: clamp(190px, 36%, 310px);
     left: max(14px, env(safe-area-inset-left));
-    grid-template-columns: 4ch 14ch 11ch;
+    grid-template-columns: 4ch 14ch;
     column-gap: 14px;
     font-size: 10px;
     line-height: 1;
@@ -1845,6 +1838,19 @@
   color: rgba(255, 255, 255, 0.48);
   font-size: clamp(12px, 0.85vw, 15px);
   letter-spacing: 0.08em;
+}
+
+.archive-detail__copy > p.archive-detail__credit {
+  margin: 8px 0 0;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: clamp(12px, 0.85vw, 15px);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.archive-detail__copy > p.archive-detail__credit a {
+  color: inherit;
+  text-underline-offset: 3px;
 }
 
 .archive-detail__copy > p.archive-detail__cite {

@@ -1,27 +1,35 @@
-// /api/case-studies — case studies added through the site's editor.
+// /api/case-studies — community entries added through the site.
 //
-// Each case study is a JSON blob at case-studies/<id>/<random>.json. Saving
+// Each entry is a JSON blob at case-studies/<id>/<random>.json. Saving
 // writes a new blob (so CDN caches never serve a stale copy) and removes the
 // older ones; reading takes the newest blob in each folder.
 //
-//   GET                     → every added case study (public)
-//   POST   { …caseStudy }   → create, or update when `id` is given (editor)
-//   DELETE ?id=<id>         → remove a case study and its images (editor)
+//   GET                  → every entry (public)
+//   POST   { …entry }    → add one (anyone; the reply carries its edit key),
+//                          or update when `id` is given (its edit key in
+//                          x-edit-key)
+//   DELETE ?id=<id>      → remove an entry and its images. Switched off
+//                          until ADMIN_PASSWORD is set (no page uses it yet).
 import { del, list, put, type ListBlobResultBlob } from "@vercel/blob";
 import {
   HttpError,
   IMAGE_PREFIX,
+  adminPasswordFrom,
+  hashEditKey,
+  isAdmin,
+  newEditKey,
+  ownsStudy,
+  publicStudy,
+  requireAdmin,
   STUDY_PREFIX,
   errorResponse,
   isValidId,
   json,
-  passwordFrom,
-  requireEditor,
   sanitizeStudy,
   type StoredCaseStudy,
 } from "./_shared.js";
 
-// Guards against runaway additions while editing is open to everyone.
+// Guards against runaway additions while adding is open to everyone.
 const MAX_STUDIES = 60;
 
 async function listAll(prefix: string) {
@@ -62,7 +70,7 @@ export async function GET() {
     const blobs = [...(await latestBlobs()).values()];
     const studies = await Promise.all(blobs.map(readStudy));
     studies.sort((a, b) => a.id.localeCompare(b.id));
-    return json(studies);
+    return json(studies.map(publicStudy));
   } catch (error) {
     return errorResponse(error);
   }
@@ -70,22 +78,31 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    requireEditor(passwordFrom(request));
     const body = (await request.json()) as Record<string, unknown>;
 
     let previous: StoredCaseStudy | undefined;
     if (body.id !== undefined) {
       if (!isValidId(body.id)) throw new HttpError(400, "Invalid id.");
       const blob = (await latestBlobs()).get(body.id);
-      if (!blob) throw new HttpError(404, "That case study no longer exists.");
+      if (!blob) throw new HttpError(404, "That entry no longer exists.");
       previous = await readStudy(blob);
+      if (!ownsStudy(request, previous) && !isAdmin(request)) {
+        throw new HttpError(
+          403,
+          "You can only edit entries you added from this browser.",
+        );
+      }
     }
 
     if (!previous && (await latestBlobs()).size >= MAX_STUDIES) {
-      throw new HttpError(429, `The archive is full (${MAX_STUDIES} added case studies).`);
+      throw new HttpError(429, `The archive is full (${MAX_STUDIES} entries).`);
     }
 
-    const study = sanitizeStudy(body, previous?.id);
+    const editKey = previous ? undefined : newEditKey();
+    const study: StoredCaseStudy = {
+      ...sanitizeStudy(body, previous?.id),
+      editKeyHash: previous ? previous.editKeyHash : hashEditKey(editKey!),
+    };
     await put(`${STUDY_PREFIX}${study.id}/data.json`, JSON.stringify(study), {
       access: "public",
       addRandomSuffix: true,
@@ -103,7 +120,11 @@ export async function POST(request: Request) {
     }
     if (stale.length) await del(stale);
 
-    return json(study, previous ? 200 : 201);
+    // The edit key is only ever sent once, to the browser that added it.
+    return json(
+      editKey ? { ...publicStudy(study), editKey } : publicStudy(study),
+      previous ? 200 : 201,
+    );
   } catch (error) {
     return errorResponse(error);
   }
@@ -111,7 +132,7 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    requireEditor(passwordFrom(request));
+    requireAdmin(adminPasswordFrom(request));
     const id = new URL(request.url).searchParams.get("id");
     if (!isValidId(id)) throw new HttpError(400, "Invalid id.");
 

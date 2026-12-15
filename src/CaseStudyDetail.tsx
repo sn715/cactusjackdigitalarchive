@@ -33,7 +33,7 @@ function italics(text: string, keyPrefix: string): ReactNode[] {
 }
 
 /** Only web links are rendered as links (never javascript: and the like),
- *  since case studies can now come from the site's editor. */
+ *  since entries can now come from the site. */
 function safeHref(url: string | undefined) {
   if (!url) return undefined;
   try {
@@ -125,6 +125,14 @@ function PanelCopy({
         <p className="archive-detail__meta">
           {study.kind} · {study.years.join(" / ")}
         </p>
+        {study.contributor && (
+          <p className="archive-detail__credit">
+            By{" "}
+            <LinkText
+              link={{ label: study.contributor.name, url: study.contributor.url }}
+            />
+          </p>
+        )}
         <span className="archive-detail__rule" aria-hidden="true" />
         <ol className="archive-detail__steps">
           {steps.map((step, stepIndex) => (
@@ -184,7 +192,7 @@ function PanelCopy({
       )}
       {step.learn.length > 0 && (
         <div className="archive-detail__learn">
-          <p className="archive-detail__overline">📚 Learn it</p>
+          <p className="archive-detail__overline">Resources</p>
           <ul>
             {step.learn.map((item) => (
               <li key={item.label}>

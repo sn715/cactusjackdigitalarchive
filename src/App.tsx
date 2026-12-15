@@ -43,11 +43,20 @@ type ArchiveTile = {
   /** Placeholder image and its focal point. */
   imageIndex?: number;
   focusIndex?: number;
+  /** Which view shows the tile: Cactus Jack's own entries, or Community
+   *  (community entries, the placeholders and the + slots). */
+  side: ArchiveView;
+  /** A year layer's "+" slot, which opens the add form for that year. */
+  addSlot?: boolean;
 };
 
+type ArchiveView = "cactus" | "community";
+
+/** A category, optionally narrowed to one year. (A year on its own isn't a
+ *  filter: it flies the camera to that year's layer.) */
 type ArchiveFilter = {
-  kind: "year" | "discipline" | "artist";
-  value: string;
+  discipline: string;
+  year: number | null;
 };
 
 const tileLayouts = [
@@ -116,6 +125,8 @@ const imageFocus = [
 const STUDY_TILE_AREA = 52000;
 const STUDY_TILE_DEPTH = 170;
 const FILTERED_TILE_DEPTH = 120;
+/** The "+" slot in each year layer: about a placeholder's size. */
+const ADD_SLOT_SIZE = { width: 210, height: 150 };
 
 // Scrolling travels through depth layers: the featured case studies at the
 // front, then one layer per year from the newest back to 2017. Each layer
@@ -150,40 +161,95 @@ const layerOfYear = (year: number) => YEAR_LAYERS.indexOf(year) + 1;
 const yearOfLayer = (layer: number) =>
   layer > 0 ? YEAR_LAYERS[layer - 1] : null;
 
-// Where case-study copies sit within their year layer, by how many there are.
-const yearStudySpots = [
-  [{ x: 800, y: 480 }],
-  [
-    { x: 560, y: 470 },
-    { x: 1060, y: 560 },
-  ],
-  [
-    { x: 520, y: 430 },
-    { x: 1080, y: 470 },
-    { x: 800, y: 780 },
-  ],
-  [
-    { x: 470, y: 330 },
-    { x: 1130, y: 330 },
-    { x: 470, y: 760 },
-    { x: 1130, y: 760 },
-  ],
-  [
-    { x: 420, y: 320 },
-    { x: 1180, y: 320 },
-    { x: 800, y: 520 },
-    { x: 420, y: 790 },
-    { x: 1180, y: 790 },
-  ],
-  [
-    { x: 400, y: 320 },
-    { x: 800, y: 300 },
-    { x: 1200, y: 340 },
-    { x: 420, y: 780 },
-    { x: 820, y: 800 },
-    { x: 1210, y: 760 },
-  ],
-];
+/** Small seeded random generator, so each year's layout is the same on
+ *  every visit but differs from year to year. */
+function seededRandom(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// The part of a year layer entries can use: clear of the filter index on the
+// left, and of the title, logo and orbit (see chromeKeepOut).
+const SCATTER_AREA = { left: 340, top: 140, right: 1560, bottom: 1010 };
+const SCATTER_GAP = 44;
+
+/**
+ * Scatters a year's entries across its layer: each year gets its own
+ * arrangement and spacing (seeded by `seed`), with tiles kept apart and off
+ * the chrome. Crowded years shrink their tiles a little so they still fit.
+ * Returns the tiles with their new size and top-left position.
+ */
+function scatterTiles<T extends { width: number; height: number }>(
+  items: T[],
+  seed: number,
+  /** Areas already taken (kept clear like the chrome). */
+  reserved: { left: number; top: number; right: number; bottom: number }[] = [],
+): T[] {
+  if (items.length === 0) return [];
+  const random = seededRandom(seed);
+  const area = items.reduce((sum, tile) => sum + tile.width * tile.height, 0);
+  const room =
+    (SCATTER_AREA.right - SCATTER_AREA.left) *
+    (SCATTER_AREA.bottom - SCATTER_AREA.top) *
+    0.4;
+  const shrink = Math.min(1, Math.sqrt(room / area));
+  const sized = items.map((tile) => ({
+    ...tile,
+    width: Math.round(tile.width * shrink),
+    height: Math.round(tile.height * shrink),
+  }));
+
+  type Rect = { left: number; top: number; right: number; bottom: number };
+  // Edge-to-edge distance between two boxes (negative when they overlap).
+  const distance = (a: Rect, b: Rect) =>
+    Math.max(b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom);
+  const blocked = chromeKeepOut;
+  const placed: Rect[] = [...reserved];
+  const result = new Array<T>(sized.length);
+
+  // Biggest first, so the large covers get room; then the rest fill in.
+  const order = sized
+    .map((tile, index) => ({ tile, index }))
+    .sort((a, b) => b.tile.width * b.tile.height - a.tile.width * a.tile.height);
+
+  order.forEach(({ tile, index }) => {
+    let best: { box: Rect; score: number } | null = null;
+    let validSeen = 0;
+    for (let attempt = 0; attempt < 400 && validSeen < 6; attempt += 1) {
+      const left =
+        SCATTER_AREA.left +
+        random() * (SCATTER_AREA.right - SCATTER_AREA.left - tile.width);
+      const top =
+        SCATTER_AREA.top +
+        random() * (SCATTER_AREA.bottom - SCATTER_AREA.top - tile.height);
+      const box = { left, top, right: left + tile.width, bottom: top + tile.height };
+      if (blocked.some((zone) => distance(box, zone) < 0)) continue;
+      const nearest = Math.min(
+        320,
+        ...placed.map((other) => distance(box, other)),
+      );
+      if (nearest >= SCATTER_GAP) validSeen += 1;
+      // Prefer roomy spots, with a little chance mixed in for variety.
+      const score = nearest + random() * 90;
+      if (!best || score > best.score) best = { box, score };
+    }
+    const box = best?.box ?? {
+      left: SCATTER_AREA.left,
+      top: SCATTER_AREA.top,
+      right: SCATTER_AREA.left + tile.width,
+      bottom: SCATTER_AREA.top + tile.height,
+    };
+    placed.push(box);
+    result[index] = { ...tile, x: Math.round(box.left), y: Math.round(box.top) };
+  });
+  return result;
+}
 
 // Where each case-study tile is centred in the resting layout: a loose 3×3
 // spread, so the enlarged tiles never overlap one another.
@@ -223,11 +289,13 @@ function studyTileSize(aspect: number) {
   return { width, height: Math.round(STUDY_TILE_AREA / width) };
 }
 
-// The front layer holds the case studies (built-in ones in their design
-// spots, editor-added ones at their saved positions). Each year layer holds
-// copies of that year's case studies (first year only), the placeholders
-// assigned to that year, and repeats of placeholder images to fill it out.
-// Rebuilt whenever added case studies load or change (applyRemoteStudies).
+// The front layer holds the featured Cactus Jack entries. Each year layer
+// holds copies of that year's featured entries (first year only) and its
+// master-list entries (the Cactus Jack view), plus the placeholders assigned
+// to that year, repeats of placeholder images to fill it out, community
+// entries and a "+" slot (the Community view). Both views share one layout;
+// the toggle only hides the other side. Rebuilt whenever community entries
+// load or change (applyRemoteStudies).
 function buildTiles(): ArchiveTile[] {
   const front: ArchiveTile[] = [];
   const placeholders: ArchiveTile[] = [];
@@ -243,6 +311,7 @@ function buildTiles(): ArchiveTile[] {
         artist: study.artist,
         layer: 0,
         studyId: tile.id,
+        side: "cactus",
       });
       return;
     }
@@ -261,18 +330,18 @@ function buildTiles(): ArchiveTile[] {
       layer,
       imageIndex: ((Number(tile.id) - 1) * 17) % archiveImages.length,
       focusIndex: (Number(tile.id) - 1) % imageFocus.length,
+      side: "community",
     });
   });
 
-  getRemoteStudies().forEach((study) => {
-    const aspect = study.coverAspect ?? 1;
-    const { width, height } = studyTileSize(aspect);
-    // The editor saves a position; older or hand-made entries get a free spot.
-    const centre = study.tilePosition ?? findOpenTileCentre(aspect, front);
-    front.push({
+  // Entries that live only in their year layer: the master list's, and
+  // community entries. One without a cover isn't shown until it has one.
+  const ownTile = (study: CaseStudy, side: ArchiveView): ArchiveTile => {
+    const { width, height } = studyTileSize(study.coverAspect ?? 1);
+    return {
       id: study.tileId,
-      x: Math.round(centre.x - width / 2),
-      y: Math.round(centre.y - height / 2),
+      x: 0,
+      y: 0,
       width,
       height,
       depth: STUDY_TILE_DEPTH,
@@ -281,29 +350,15 @@ function buildTiles(): ArchiveTile[] {
       artist: study.artist,
       layer: 0,
       studyId: study.tileId,
-    });
-  });
-
-  // Case studies that live only in their year layer (from the master list).
-  // One without a cover isn't shown until it has one.
-  const yearOnly: ArchiveTile[] = allCaseStudies
+      side,
+    };
+  };
+  const yearOnly = allCaseStudies
     .filter((study) => study.placement === "year" && study.cover)
-    .map((study) => {
-      const { width, height } = studyTileSize(study.coverAspect ?? 1);
-      return {
-        id: study.tileId,
-        x: 0,
-        y: 0,
-        width,
-        height,
-        depth: STUDY_TILE_DEPTH,
-        year: study.years[0],
-        discipline: study.discipline,
-        artist: study.artist,
-        layer: 0,
-        studyId: study.tileId,
-      };
-    });
+    .map((study) => ownTile(study, "cactus"));
+  const community = getRemoteStudies()
+    .filter((study) => study.cover && layerOfYear(study.years[0]) > 0)
+    .map((study) => ownTile(study, "community"));
 
   const yearTiles = YEAR_LAYERS.flatMap((year, yearIndex) => {
     const layer = yearIndex + 1;
@@ -311,24 +366,54 @@ function buildTiles(): ArchiveTile[] {
       ...front.filter((tile) => tile.year === year),
       ...yearOnly.filter((tile) => tile.year === year),
     ];
-    const spots =
-      yearStudySpots[Math.min(studies.length, yearStudySpots.length) - 1] ?? [];
-    const copies: ArchiveTile[] = studies.map((tile, index) => {
-      const spot = spots[index] ?? {
-        x: 300 + ((index * 420) % 1000),
-        y: 300 + Math.floor(index / 3) * 360,
-      };
-      const isOwnTile = tile.layer === 0 && yearOnly.includes(tile);
-      return {
+    const copies: ArchiveTile[] = scatterTiles(studies, year * 97).map(
+      (tile) => {
+        const isOwnTile = yearOnly.some((own) => own.id === tile.id);
+        return {
+          ...tile,
+          // Featured entries get a copy here; year-only ones live here.
+          id: isOwnTile ? tile.id : `${tile.studyId}@${year}`,
+          depth: layerZ(layer) + STUDY_TILE_DEPTH,
+          layer,
+        };
+      },
+    );
+    // Community entries, then the + slot, in their own spots: they share
+    // the year with Cactus Jack's entries, which are hidden in that view.
+    // The + slot sits in the middle of the screen when its year is in view
+    // (the canvas centre); the year's community entries scatter around it.
+    const addSlot: ArchiveTile = {
+      id: `add-${year}`,
+      x: Math.round(800 - ADD_SLOT_SIZE.width / 2),
+      y: Math.round(514 - ADD_SLOT_SIZE.height / 2),
+      ...ADD_SLOT_SIZE,
+      depth: layerZ(layer) + STUDY_TILE_DEPTH,
+      year,
+      discipline: "",
+      artist: "",
+      layer,
+      side: "community",
+      addSlot: true,
+    };
+    const communityPlaced = [
+      addSlot,
+      ...scatterTiles(
+        community.filter((tile) => tile.year === year),
+        year * 131 + 7,
+        [
+          {
+            left: addSlot.x,
+            top: addSlot.y,
+            right: addSlot.x + addSlot.width,
+            bottom: addSlot.y + addSlot.height,
+          },
+        ],
+      ).map((tile) => ({
         ...tile,
-        // Featured case studies get a copy here; year-only ones live here.
-        id: isOwnTile ? tile.id : `${tile.studyId}@${year}`,
-        x: Math.round(spot.x - tile.width / 2),
-        y: Math.round(spot.y - tile.height / 2),
         depth: layerZ(layer) + STUDY_TILE_DEPTH,
         layer,
-      };
-    });
+      })),
+    ];
     const own = placeholders.filter((tile) => tile.layer === layer);
     const fillers: ArchiveTile[] = [];
     for (let n = 0; copies.length + own.length + fillers.length < TILES_PER_YEAR; n += 1) {
@@ -344,9 +429,10 @@ function buildTiles(): ArchiveTile[] {
         layer,
         imageIndex: (yearIndex * 7 + n * 5 + 3) % archiveImages.length,
         focusIndex: (yearIndex + n) % imageFocus.length,
+        side: "community",
       });
     }
-    return [...copies, ...own, ...fillers];
+    return [...copies, ...communityPlaced, ...own, ...fillers];
   });
 
   return [...front, ...yearTiles];
@@ -358,7 +444,7 @@ const studyOf = (tile: ArchiveTile) =>
 /** A year-layer copy of a case study (its main tile is in the front layer). */
 const isStudyCopy = (tile: ArchiveTile) => tile.id.includes("@");
 
-// Areas new tiles keep clear of: the title, logo, index and orbit button.
+// Areas tiles keep clear of: BACK, the title, logo, index and orbit button.
 type Box = { left: number; top: number; right: number; bottom: number };
 
 // The part of the canvas behind the filter index (left, middle) in the
@@ -367,72 +453,13 @@ type Box = { left: number; top: number; right: number; bottom: number };
 const INDEX_KEEP_OUT: Box = { left: -160, top: 395, right: 312, bottom: 690 };
 
 const chromeKeepOut: Box[] = [
+  // BACK, top left.
+  { left: -160, top: -60, right: 260, bottom: 150 },
   { left: 620, top: -60, right: 980, bottom: 110 },
   { left: 1380, top: -60, right: 1700, bottom: 300 },
   INDEX_KEEP_OUT,
   { left: 690, top: 860, right: 910, bottom: 1100 },
 ];
-
-/**
- * Centre for a new case-study tile with this cover aspect: the spot inside
- * the opening view that clears every case study and the chrome and covers
- * the fewest placeholders (those step aside anyway). Falls back to spots
- * beyond the view once the canvas is full.
- */
-function findOpenTileCentre(
-  aspect: number,
-  pool: ArchiveTile[] = tiles.filter((tile) => tile.layer === 0),
-) {
-  const { width, height } = studyTileSize(aspect);
-  const margin = 36;
-  const studyBoxes = pool
-    .filter((tile) => tile.studyId)
-    .map((tile) => ({
-      left: tile.x - margin,
-      top: tile.y - margin,
-      right: tile.x + tile.width + margin,
-      bottom: tile.y + tile.height + margin,
-    }));
-  const blockers = [...studyBoxes, ...chromeKeepOut];
-  const overlap = (
-    a: { left: number; top: number; right: number; bottom: number },
-    b: { left: number; top: number; right: number; bottom: number },
-  ) =>
-    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
-    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-
-  for (const reach of [0, 400, 800, 1600]) {
-    let best: { x: number; y: number; score: number } | null = null;
-    for (let y = 60 + height / 2 - reach; y <= 1020 - height / 2 + reach; y += 20) {
-      for (let x = 60 + width / 2 - reach; x <= 1540 - width / 2 + reach; x += 20) {
-        const box = {
-          left: x - width / 2,
-          top: y - height / 2,
-          right: x + width / 2,
-          bottom: y + height / 2,
-        };
-        if (blockers.some((blocker) => overlap(box, blocker) > 0)) continue;
-        const crowding = pool
-          .filter((tile) => !tile.studyId)
-          .reduce(
-            (sum, tile) =>
-              sum +
-              overlap(box, {
-                left: tile.x,
-                top: tile.y,
-                right: tile.x + tile.width,
-                bottom: tile.y + tile.height,
-              }),
-            0,
-          );
-        const score = crowding + Math.hypot(x - 800, y - 540) * 2;
-        if (!best || score < best.score) best = { x, y, score };
-      }
-    }
-    if (best) return { x: Math.round(best.x), y: Math.round(best.y) };
-  }
-  return { x: 800, y: 1400 };
-}
 
 let tiles: ArchiveTile[] = buildTiles();
 
@@ -498,17 +525,22 @@ const loadScale = (layer: number, fit = 0.9) =>
   (920 - (STUDY_TILE_DEPTH - 100) * fit) /
   (920 - (layerZ(layer) - 100) * fit);
 
-// Each layer is laid out on its own. Case studies keep their spots; the rest
+// Each layer, and each view within it, is laid out on its own (the two views
+// never show together). Entries and + slots keep their spots; placeholders
 // step aside from them, nudge apart, and keep clear of the chrome (title,
 // logo, filter index, orbit) both when their year is in view and on load.
 const designPositions = (): TilePositions => {
   const positions: TilePositions = Object.fromEntries(
     tiles.map((tile) => [tile.id, { x: tile.x, y: tile.y }]),
   );
-  const layers = [...new Set(tiles.map((tile) => tile.layer))];
-  layers.forEach((layer) => {
-    const pool = tiles.filter((tile) => tile.layer === layer);
-    const studyTiles = pool.filter((tile) => tile.studyId);
+  const groups = new Map<string, ArchiveTile[]>();
+  tiles.forEach((tile) => {
+    const key = `${tile.layer}:${tile.side}`;
+    groups.set(key, [...(groups.get(key) ?? []), tile]);
+  });
+  groups.forEach((pool) => {
+    const { layer } = pool[0];
+    const studyTiles = pool.filter((tile) => tile.studyId || tile.addSlot);
     const cleared = makeRoomAroundTiles(studyTiles, positions, 200, pool);
     const obstacles =
       layer === 0
@@ -762,42 +794,36 @@ function FixedArchiveChrome({
   activeFilter,
   currentYear,
   onBack,
-  onFilter,
-  caseStudiesOnly,
-  onToggleCaseStudiesOnly,
-  onOpenEditor,
+  onPickYear,
+  onPickDiscipline,
+  emptyNote,
+  view,
+  onSetView,
 }: {
   activeFilter: ArchiveFilter | null;
   /** The year layer in view (scrolling); null at the front. */
   currentYear: number | null;
   onBack: () => void;
-  onFilter: (filter: ArchiveFilter) => void;
-  caseStudiesOnly: boolean;
-  onToggleCaseStudiesOnly: () => void;
-  onOpenEditor: () => void;
+  onPickYear: (year: number) => void;
+  onPickDiscipline: (discipline: string) => void;
+  /** Shown when the filter finds nothing. */
+  emptyNote: string | null;
+  view: ArchiveView;
+  onSetView: (view: ArchiveView) => void;
 }) {
-  const filterButton = (
-    filter: ArchiveFilter,
-    label = filter.value,
-  ) => {
-    // Years mark where the scroll is; the others mark the active filter.
-    const isActive =
-      filter.kind === "year"
-        ? currentYear === Number(filter.value)
-        : activeFilter?.kind === filter.kind &&
-          activeFilter.value === filter.value;
-
-    return (
-      <button
-        className={`archive-index__filter${isActive ? " archive-index__filter--active" : ""}`}
-        type="button"
-        aria-pressed={isActive}
-        onClick={() => onFilter(filter)}
-      >
-        {label}
-      </button>
-    );
-  };
+  const filterButton = (label: string, isActive: boolean, onClick: () => void) => (
+    <button
+      className={`archive-index__filter${isActive ? " archive-index__filter--active" : ""}`}
+      type="button"
+      aria-pressed={isActive}
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  );
+  // With a category on, the marked year is the filter's; otherwise it's the
+  // year layer in view.
+  const markedYear = activeFilter ? activeFilter.year : currentYear;
 
   return (
     <div className="archive-chrome">
@@ -825,54 +851,52 @@ function FixedArchiveChrome({
         <div className="archive-index__column archive-index__years">
           {archiveYears.map((year) => (
             <span key={year}>
-              {filterButton({
-                kind: "year",
-                value: String(year),
-              })}
+              {filterButton(String(year), markedYear === year, () =>
+                onPickYear(year),
+              )}
             </span>
           ))}
         </div>
         <div className="archive-index__column">
           {archiveCategories.map((category) => (
             <span key={category}>
-              {filterButton({
-                kind: "discipline",
-                value: category,
-              })}
-            </span>
-          ))}
-        </div>
-        <div className="archive-index__column">
-          {archiveArtists.map((artist) => (
-            <span key={artist}>
-              {filterButton({
-                kind: "artist",
-                value: artist,
-              })}
+              {filterButton(
+                category,
+                activeFilter?.discipline === category,
+                () => onPickDiscipline(category),
+              )}
             </span>
           ))}
         </div>
       </aside>
 
-      {/* Hides the placeholder tiles (those without a case study) in place,
-          so the layout and every tile's position stay the same. */}
-      <button
-        className="archive-toggle"
-        type="button"
-        aria-pressed={caseStudiesOnly}
-        onClick={onToggleCaseStudiesOnly}
-      >
-        <span className="archive-toggle__switch" aria-hidden="true" />
-        Case studies only
-      </button>
+      {emptyNote && (
+        <p className="archive-empty-note" role="status">
+          {emptyNote}
+        </p>
+      )}
 
-      <button
-        className="archive-add"
-        type="button"
-        onClick={onOpenEditor}
-      >
-        <span aria-hidden="true">+</span> Add case study
-      </button>
+      {/* Switches between Cactus Jack's entries and the community's. Each
+          view hides the other's tiles in place; the layout stays the same. */}
+      <div className="archive-toggle" role="group" aria-label="Show entries from">
+        {(
+          [
+            ["cactus", "Cactus Jack"],
+            ["community", "Community"],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            className="archive-toggle__option"
+            aria-pressed={view === value}
+            onClick={() => onSetView(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
     </div>
   );
 }
@@ -889,8 +913,12 @@ export default function App() {
     useState<ArchiveFilter | null>(null);
   const [selectedStudy, setSelectedStudy] =
     useState<CaseStudy | null>(null);
-  const [caseStudiesOnly, setCaseStudiesOnly] = useState(false);
-  const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [view, setView] = useState<ArchiveView>("cactus");
+  // The Community view starts one layer in (see camera.base), so its filter
+  // grid sits that much deeper to look the same.
+  const viewBase = view === "community" ? LAYER_GAP : 0;
+  // The add form, optionally for a year (from a + slot).
+  const [editor, setEditor] = useState<{ year?: number } | null>(null);
   const [remoteStudies, setRemoteStudyList] = useState<CaseStudy[]>([]);
   // Depth shared by the tiles a filter shows. Large sets sit further back so
   // they fit on screen; perspective shrinks sizes and gaps alike.
@@ -939,6 +967,8 @@ export default function App() {
     );
   };
 
+  const closeEditor = () => setEditor(null);
+
   useEffect(() => {
     let cancelled = false;
     fetchRemoteStudies().then((studies) => {
@@ -970,6 +1000,12 @@ export default function App() {
     velocityY: 0,
     fit: 1,
     dragging: false,
+    // Where scrolling starts: the front layer (Cactus Jack), or the first
+    // year (Community, whose front layer is empty). Eases between the two.
+    base: 0,
+    targetBase: 0,
+    /** The camera's current depth (see --cam). */
+    depth: 0,
   });
 
   useEffect(() => {
@@ -1042,10 +1078,13 @@ export default function App() {
       }
 
       value.zoom += (value.targetZoom - value.zoom) * response;
+      value.base += (value.targetBase - value.base) * response;
       value.x += (value.targetX - value.x) * panResponse;
       value.y += (value.targetY - value.y) * panResponse;
 
-      const cameraDepth = value.zoom * CAMERA_TRAVEL;
+      const cameraDepth =
+        value.base + value.zoom * (CAMERA_TRAVEL - value.base);
+      value.depth = cameraDepth;
       const nearestLayer = Math.min(
         YEAR_LAYERS.length,
         Math.max(0, Math.round(cameraDepth / LAYER_GAP)),
@@ -1267,10 +1306,9 @@ export default function App() {
     const fit = camera.current.fit;
     const tileDepth =
       tile && activeFilter && tileMatchesFilter(tile, activeFilter)
-        ? filteredDepth
+        ? filteredDepth - viewBase
         : (tile?.depth ?? 0) + restDepthOffset;
-    const worldDepth =
-      -100 + camera.current.zoom * CAMERA_TRAVEL + tileDepth;
+    const worldDepth = -100 + camera.current.depth + tileDepth;
     const perspectiveScale =
       920 / Math.max(120, 920 - worldDepth * fit);
     const scale = Math.max(fit * perspectiveScale, 0.01);
@@ -1335,17 +1373,15 @@ export default function App() {
     filter: ArchiveFilter | null,
   ) => {
     if (!filter) return true;
+    // Only the view's own entries take part; + slots never do.
+    if (tile.side !== view || tile.addSlot) return false;
     // Year-layer copies stay put; the front tile stands for the case study.
     if (isStudyCopy(tile)) return false;
-    if (filter.kind === "year") {
-      const years = studyOf(tile)?.years ?? [tile.year];
-      return years.includes(Number(filter.value));
+    const study = studyOf(tile);
+    if (filter.year !== null && !(study?.years ?? [tile.year]).includes(filter.year)) {
+      return false;
     }
-    if (filter.kind === "discipline") {
-      const study = studyOf(tile);
-      return (study?.disciplines ?? [tile.discipline]).includes(filter.value);
-    }
-    return tile[filter.kind] === filter.value;
+    return (study?.disciplines ?? [tile.discipline]).includes(filter.discipline);
   };
 
   /** Flies the camera to a year's layer (or back to the front if that year
@@ -1356,7 +1392,11 @@ export default function App() {
     if (activeFilter) clearFilter();
     const maxScroll =
       document.documentElement.scrollHeight - window.innerHeight;
-    const target = activeLayer === layer ? 0 : (layer * LAYER_GAP) / CAMERA_TRAVEL;
+    const base = camera.current.targetBase;
+    const target =
+      activeLayer === layer || layer * LAYER_GAP <= base
+        ? 0
+        : (layer * LAYER_GAP - base) / (CAMERA_TRAVEL - base);
     camera.current.targetX = restPan.current.x;
     camera.current.targetY = restPan.current.y;
     window.scrollTo(0, maxScroll * target);
@@ -1370,18 +1410,63 @@ export default function App() {
     camera.current.targetY = restPan.current.y;
   };
 
-  const filterArchive = (filter: ArchiveFilter) => {
-    if (filter.kind === "year") {
-      goToYear(Number(filter.value));
+  /** Switches views. Each view starts from its first layer with content. */
+  const switchView = (next: ArchiveView) => {
+    if (next === view) return;
+    if (activeFilter) clearFilter();
+    setView(next);
+    camera.current.targetBase = next === "community" ? LAYER_GAP : 0;
+    camera.current.targetZoom = 0;
+    camera.current.targetX = restPan.current.x;
+    camera.current.targetY = restPan.current.y;
+    window.scrollTo(0, 0);
+  };
+
+  /** A year narrows the category filter when one is on (click it again to
+   *  widen back out); on its own it flies to that year's layer. */
+  const pickYear = (year: number) => {
+    if (!activeFilter) {
+      goToYear(year);
       return;
     }
-    const isSameFilter =
-      activeFilter?.kind === filter.kind &&
-      activeFilter.value === filter.value;
-    const nextFilter = isSameFilter ? null : filter;
-    const matches = tiles.filter((tile) =>
-      tileMatchesFilter(tile, nextFilter),
-    );
+    applyFilter({
+      ...activeFilter,
+      year: activeFilter.year === year ? null : year,
+    });
+  };
+
+  /** A category filters the view, combined with the year that's marked (the
+   *  layer in view, or the filter's year). Clicking it again turns it off,
+   *  returning to that year's layer. */
+  const pickDiscipline = (discipline: string) => {
+    if (activeFilter?.discipline === discipline) {
+      const { year } = activeFilter;
+      applyFilter(null);
+      if (year !== null) goToYear(year);
+      return;
+    }
+    applyFilter({
+      discipline,
+      year: activeFilter ? activeFilter.year : yearOfLayer(activeLayer),
+    });
+  };
+
+  const applyFilter = (nextFilter: ArchiveFilter | null) => {
+    const matches = nextFilter
+      ? tiles.filter((tile) => tileMatchesFilter(tile, nextFilter))
+      : [];
+
+    // Nothing matches: everything dims in place and a note says so.
+    if (nextFilter && matches.length === 0) {
+      setActiveFilter(nextFilter);
+      setFilteredDepth(FILTERED_TILE_DEPTH);
+      setTilePositions({ ...homePositions.current });
+      camera.current.targetX = restPan.current.x;
+      camera.current.targetY = restPan.current.y;
+      camera.current.targetZoom = 0;
+      window.scrollTo(0, 0);
+      return;
+    }
 
     // Fix: filtered tiles sit in rows with the same horizontal gap between
     // every pair of neighbours (edge to edge, whatever their widths). Each
@@ -1535,7 +1620,7 @@ export default function App() {
   // visitor somewhere else or does nothing on a fresh tab.
   const backFromArchive = () => {
     if (activeFilter) {
-      filterArchive(activeFilter);
+      applyFilter(null);
       return;
     }
 
@@ -1615,15 +1700,50 @@ export default function App() {
                 );
                 const study = studyOf(tile);
                 const explorable = isExplorable(study);
-                const isPlaceholderHidden =
-                  caseStudiesOnly && !study;
+                const isPlaceholderHidden = tile.side !== view;
                 const isFilteredIn = Boolean(activeFilter && isRelevant);
                 const effectiveDepth = isFilteredIn
-                  ? filteredDepth
+                  ? filteredDepth - viewBase
                   : tile.depth + restDepthOffset;
                 // Layers already flown past, or still far off, are skipped.
                 const isPassed = !isFilteredIn && tile.layer < activeLayer;
                 const isFar = !isFilteredIn && tile.layer > activeLayer + 7;
+                const position = tilePositions[tile.id] ?? tile;
+
+                if (tile.addSlot) {
+                  return (
+                    <button
+                      type="button"
+                      key={tile.id}
+                      aria-hidden={isPlaceholderHidden || undefined}
+                      tabIndex={
+                        isPlaceholderHidden || isPassed || isFar || activeFilter
+                          ? -1
+                          : 0
+                      }
+                      aria-label={`Add an entry for ${tile.year}`}
+                      className={`archive-tile archive-tile--add${isPlaceholderHidden ? " archive-tile--hidden" : ""}${activeFilter ? " archive-tile--irrelevant" : ""}${isPassed ? " archive-tile--passed" : ""}${isFar ? " archive-tile--far" : ""}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setEditor({ year: tile.year });
+                      }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      style={
+                        {
+                          left: position.x,
+                          top: position.y,
+                          width: tile.width,
+                          height: tile.height,
+                          "--depth": `${effectiveDepth}px`,
+                          "--depth-n": effectiveDepth,
+                          "--parallax": 0.45 + ((STUDY_TILE_DEPTH + 150) / 300) * 0.7,
+                        } as CSSProperties
+                      }
+                    >
+                      <span aria-hidden="true">+</span>
+                    </button>
+                  );
+                }
 
                 return (
                   <article
@@ -1667,8 +1787,8 @@ export default function App() {
                     }
                     style={
                       {
-                        left: (tilePositions[tile.id] ?? tile).x,
-                        top: (tilePositions[tile.id] ?? tile).y,
+                        left: position.x,
+                        top: position.y,
                         width: tile.width,
                         height: tile.height,
                         // Fix: filtered tiles share one depth and parallax,
@@ -1747,20 +1867,28 @@ export default function App() {
           activeFilter={activeFilter}
           currentYear={yearOfLayer(activeLayer)}
           onBack={backFromArchive}
-          onFilter={filterArchive}
-          caseStudiesOnly={caseStudiesOnly}
-          onToggleCaseStudiesOnly={() =>
-            setCaseStudiesOnly((current) => !current)
+          onPickYear={pickYear}
+          onPickDiscipline={pickDiscipline}
+          emptyNote={
+            activeFilter &&
+            !tiles.some((tile) => tileMatchesFilter(tile, activeFilter))
+              ? `No ${activeFilter.discipline.toLowerCase()} entries${activeFilter.year ? ` in ${activeFilter.year}` : ""} yet.`
+              : null
           }
-          onOpenEditor={() => setIsEditorOpen(true)}
+          view={view}
+          onSetView={switchView}
         />
 
-        {isEditorOpen && (
+        {editor && (
           <CaseStudyEditor
             studies={remoteStudies}
-            findTileCentre={findOpenTileCentre}
-            onChange={applyRemoteStudies}
-            onClose={() => setIsEditorOpen(false)}
+            startYear={editor.year}
+            onChange={(studies) => {
+              applyRemoteStudies(studies);
+              // New entries are community entries: show them there.
+              switchView("community");
+            }}
+            onClose={closeEditor}
           />
         )}
 

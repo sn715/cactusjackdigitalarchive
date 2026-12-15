@@ -37,7 +37,7 @@ export type CaseStudy = {
   /** "front" (default): a featured tile in the front layer, with a copy in
    *  its first year's layer. "year": only in its first year's layer. */
   placement?: "front" | "year";
-  /** Must be one of the index's artists. */
+  /** One of the index's artists, or "" (community entries may have none). */
   artist: string;
   cover?: string;
   /** Cover width ÷ height. The archive tile takes this shape so the cover
@@ -47,10 +47,11 @@ export type CaseStudy = {
   sources?: Record<string, Link>;
   /** Order of the closing Sources list. */
   sourceList?: string[];
-  /** Added through the site's editor (stored in Vercel Blob, not this file).
-   *  These get their own tile, centred at `tilePosition` on the canvas. */
+  /** A community entry added through the site (stored in Vercel Blob, not
+   *  this file). These show in the Community view, in their first year. */
   remote?: boolean;
-  tilePosition?: { x: number; y: number };
+  /** Who added a community entry. */
+  contributor?: { name: string; url?: string };
   updatedAt?: string;
 };
 
@@ -840,7 +841,7 @@ export const caseStudyByTile = new Map(
   allCaseStudies.map((study) => [study.tileId, study]),
 );
 
-// Case studies added through the site's editor. They load at runtime and are
+// Community entries added through the site. They load at runtime and are
 // merged into caseStudyByTile so the archive treats them like built-in ones.
 let remoteStudies: CaseStudy[] = [];
 
