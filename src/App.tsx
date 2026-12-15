@@ -177,10 +177,17 @@ function buildTiles(): ArchiveTile[] {
 }
 
 // Areas new tiles keep clear of: the title, logo, index and orbit button.
-const chromeKeepOut = [
+type Box = { left: number; top: number; right: number; bottom: number };
+
+// The part of the canvas behind the filter index (left, middle) in the
+// opening view, measured across 1280×720 to 1920×1080 screens. No tile rests
+// there, so the filters always read against the bare background.
+const INDEX_KEEP_OUT: Box = { left: -160, top: 395, right: 312, bottom: 690 };
+
+const chromeKeepOut: Box[] = [
   { left: 620, top: -60, right: 980, bottom: 110 },
   { left: 1380, top: -60, right: 1700, bottom: 300 },
-  { left: -100, top: 370, right: 330, bottom: 630 },
+  INDEX_KEEP_OUT,
   { left: 690, top: 860, right: 910, bottom: 1100 },
 ];
 
@@ -305,14 +312,17 @@ const designPositions = (): TilePositions => {
   return separateTiles(
     cleared,
     new Set(studyTiles.map((tile) => tile.id)),
+    [INDEX_KEEP_OUT],
   );
 };
 
 /** Pushes overlapping tiles apart (with a small gap), leaving `fixedIds`
- *  where they are. Moves along whichever axis needs less travel. */
+ *  where they are. Moves along whichever axis needs less travel. Movable
+ *  tiles are also pushed fully out of `obstacles` (right, up or down). */
 function separateTiles(
   positions: TilePositions,
   fixedIds: Set<string>,
+  obstacles: Box[] = [],
 ): TilePositions {
   const gap = 14;
   const next = Object.fromEntries(
@@ -355,6 +365,30 @@ function separateTiles(
           else next[tile.id].y += direction * distance;
           clamp(tile);
         });
+      });
+    });
+
+    tiles.forEach((tile) => {
+      if (fixedIds.has(tile.id)) return;
+      const p = next[tile.id];
+      obstacles.forEach((zone) => {
+        if (
+          p.x >= zone.right + gap ||
+          p.x + tile.width <= zone.left - gap ||
+          p.y >= zone.bottom + gap ||
+          p.y + tile.height <= zone.top - gap
+        ) {
+          return;
+        }
+        moved = true;
+        const right = zone.right + gap - p.x;
+        const up = p.y + tile.height - (zone.top - gap);
+        const down = zone.bottom + gap - p.y;
+        const shortest = Math.min(right, up, down);
+        if (shortest === right) p.x += right;
+        else if (shortest === up) p.y -= up;
+        else p.y += down;
+        clamp(tile);
       });
     });
     if (!moved) break;

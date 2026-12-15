@@ -482,9 +482,7 @@ export default function CaseStudyEditor({
               + New case study
             </button>
             {studies.length === 0 ? (
-              <p className="archive-editor__hint">
-                No case studies added on the site yet. The nine built-in ones
-                are edited in the code.
+              <p className="archive-editor__hint">  
               </p>
             ) : (
               <ul>

@@ -669,7 +669,8 @@
   display: grid;
   grid-template-columns: 4ch 8ch 11ch;
   column-gap: clamp(36px, 3.4vw, 64px);
-  color: rgba(245, 242, 234, 0.17);
+  /* Fix: was 0.17, too faint to read; hover and active stay full white. */
+  color: rgba(245, 242, 234, 0.58);
   font-size: clamp(12px, 0.85vw, 15px);
   line-height: 1;
   letter-spacing: 0.035em;
