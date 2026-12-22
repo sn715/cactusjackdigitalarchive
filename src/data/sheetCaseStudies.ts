@@ -167,7 +167,6 @@ export const sheetCaseStudies: CaseStudy[] = [
     "discipline": "MUSIC",
     "disciplines": [
       "MUSIC",
-      "FASHION",
       "VISUALS"
     ],
     "artist": "TRAVIS SCOTT",
@@ -290,7 +289,6 @@ export const sheetCaseStudies: CaseStudy[] = [
     "discipline": "MUSIC",
     "disciplines": [
       "MUSIC",
-      "FASHION",
       "VISUALS"
     ],
     "artist": "DON TOLIVER",
@@ -447,7 +445,6 @@ export const sheetCaseStudies: CaseStudy[] = [
     "discipline": "MUSIC",
     "disciplines": [
       "MUSIC",
-      "FASHION",
       "VISUALS"
     ],
     "artist": "JACKBOYS",

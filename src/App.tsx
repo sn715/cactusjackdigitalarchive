@@ -465,7 +465,14 @@ let tiles: ArchiveTile[] = buildTiles();
 
 const tileLabel = (tile: ArchiveTile) => {
   const study = studyOf(tile);
-  return study ? `${study.title} ${study.kind}` : decodedLabel;
+  if (!study) return decodedLabel;
+  // Skip the kind when the title already ends with it ("Circus Maximus
+  // Tour", not "Circus Maximus Tour Tour").
+  const title = study.title.toLowerCase();
+  const kind = study.kind.toLowerCase();
+  return title.endsWith(kind) || title.endsWith(kind.replace(/s$/, ""))
+    ? study.title
+    : `${study.title} ${study.kind}`;
 };
 
 type TilePositions = Record<string, { x: number; y: number }>;
